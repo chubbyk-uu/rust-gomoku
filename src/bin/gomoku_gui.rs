@@ -386,6 +386,10 @@ fn handle_client(
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
     let (path, query) = split_target(target);
+    if method == "GET" && path == "/audio/sunset-walk.ogg" {
+        let _ = write_background_music(&mut stream, &request);
+        return;
+    }
     let language = query_param(query, "lang").map_or(system_language, UiLanguage::from_tag);
     let response = match (method, path) {
         ("GET", "/") if system_language == UiLanguage::English => {
@@ -396,6 +400,11 @@ fn handle_client(
             200,
             "text/javascript; charset=utf-8",
             include_str!("../../android/app/src/main/assets/ui_language.js").to_string(),
+        ),
+        ("GET", "/ui_audio.js") => response(
+            200,
+            "text/javascript; charset=utf-8",
+            include_str!("../../android/app/src/main/assets/ui_audio.js").to_string(),
         ),
         ("GET", "/state") => {
             json_response(&state.lock().expect("state lock").snapshot_in(language))
@@ -514,6 +523,55 @@ fn handle_client(
     let _ = stream.write_all(response.as_bytes());
 }
 
+fn write_background_music(stream: &mut TcpStream, request: &str) -> std::io::Result<()> {
+    let track = include_bytes!("../../android/app/src/main/assets/audio/sunset-walk.ogg");
+    let len = track.len();
+    let range = request
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+        .map(|(_, value)| value.trim());
+    let (status, content_range, body) = match range {
+        Some(value) => match audio_byte_range(value, len) {
+            Some((start, end)) => (
+                "206 Partial Content",
+                format!("Content-Range: bytes {start}-{end}/{len}\r\n"),
+                &track[start..=end],
+            ),
+            None => (
+                "416 Range Not Satisfiable",
+                format!("Content-Range: bytes */{len}\r\n"),
+                &track[..0],
+            ),
+        },
+        None => ("200 OK", String::new(), track.as_slice()),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: audio/ogg\r\nAccept-Ranges: bytes\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)
+}
+
+fn audio_byte_range(value: &str, len: usize) -> Option<(usize, usize)> {
+    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let last = len.checked_sub(1)?;
+    if start.is_empty() {
+        let count = end.parse::<usize>().ok()?;
+        return (count > 0).then_some((len.saturating_sub(count), last));
+    }
+    let start = start.parse::<usize>().ok()?;
+    let end = if end.is_empty() {
+        last
+    } else {
+        end.parse::<usize>().ok()?.min(last)
+    };
+    (start <= end).then_some((start, end))
+}
+
 fn split_target(target: &str) -> (&str, &str) {
     target
         .split_once('?')
@@ -597,6 +655,16 @@ fn response(status: u16, content_type: &str, body: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_byte_ranges_support_browser_metadata_and_seek_requests() {
+        assert_eq!(audio_byte_range("bytes=0-", 100), Some((0, 99)));
+        assert_eq!(audio_byte_range("bytes=25-50", 100), Some((25, 50)));
+        assert_eq!(audio_byte_range("bytes=-12", 100), Some((88, 99)));
+        assert_eq!(audio_byte_range("bytes=98-150", 100), Some((98, 99)));
+        assert_eq!(audio_byte_range("bytes=100-", 100), None);
+        assert_eq!(audio_byte_range("bytes=50-20", 100), None);
+    }
 
     #[test]
     fn browser_activity_exits_only_after_the_last_page_closes() {
@@ -1024,7 +1092,11 @@ const INDEX_HTML: &str = r#"<!doctype html>
           </label>
           <div class="setting-row">
             <span class="setting-label" data-en="Move sounds">落子音效</span>
-            <button id="sound-toggle" class="secondary" onclick="toggleSound()" data-en="On">开</button>
+            <button id="move-sound" class="secondary" aria-pressed="true" data-en="On" aria-label="落子音效" data-aria-en="Move sounds">开</button>
+          </div>
+          <div class="setting-row">
+            <span class="setting-label" data-en="Music">背景音乐</span>
+            <button id="background-music" class="secondary" aria-pressed="true" data-en="On" aria-label="背景音乐" data-aria-en="Background music">开</button>
           </div>
           <label class="setting-row" for="ui-language">
             <span class="setting-label" data-en="Language">语言</span>
@@ -1074,6 +1146,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
     </section>
   </div>
   <script src="/ui_language.js"></script>
+  <script src="/ui_audio.js"></script>
   <script>
     const { tag: uiTag, text: tr } = localizeUi(document.documentElement.lang);
     const canvas = document.getElementById('board');
@@ -1148,15 +1221,33 @@ const INDEX_HTML: &str = r#"<!doctype html>
       }
       prevMoveCount = state.move_count;
     }
-    function toggleSound() {
-      soundOn = !soundOn;
-      const btn = document.getElementById('sound-toggle');
-      btn.textContent = soundOn ? tr('开', 'On') : tr('关', 'Off');
-      btn.classList.toggle('primary', soundOn);
-      btn.classList.toggle('secondary', !soundOn);
-      if (soundOn) unlockAudio();
+    bindAudioToggle('move-sound', tr, enabled => { soundOn = enabled; });
+    window.addEventListener('pointerdown', () => { if (soundOn) unlockAudio(); });
+
+    let musicOn = false;
+    let musicPlayer = null;
+    function syncBackgroundMusic() {
+      if (!musicOn || document.hidden) {
+        musicPlayer?.pause();
+        return;
+      }
+      if (!musicPlayer) {
+        musicPlayer = new Audio('/audio/sunset-walk.ogg');
+        musicPlayer.loop = true;
+        musicPlayer.volume = 0.25;
+      }
+      if (musicPlayer.paused) {
+        // Browsers can block autoplay until a click or key press.
+        musicPlayer.play().catch(() => {});
+      }
     }
-    window.addEventListener('pointerdown', unlockAudio);
+    bindAudioToggle('background-music', tr, enabled => {
+      musicOn = enabled;
+      syncBackgroundMusic();
+    });
+    window.addEventListener('click', syncBackgroundMusic);
+    window.addEventListener('keydown', syncBackgroundMusic);
+    document.addEventListener('visibilitychange', syncBackgroundMusic);
 
     async function api(path) {
       const url = new URL(path, location.origin);

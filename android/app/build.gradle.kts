@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.chubbykuu.rustgomoku"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.1.22"
+        versionCode = 23
+        versionName = "0.1.23"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -70,9 +70,9 @@ android {
     }
 
     androidResources {
-        // Mix9svq weights are already LZ4-compressed; store uncompressed in APK
-        // for faster asset extraction and AssetFileDescriptor length checks.
-        noCompress += listOf("lz4", "bin")
+        // Store the models and the already compressed Ogg track without ZIP
+        // compression so Android can open them as asset file descriptors.
+        noCompress += listOf("lz4", "bin", "ogg")
     }
 
     sourceSets {
@@ -187,13 +187,14 @@ val testMobileUi by tasks.registering(Exec::class) {
     val repositoryRoot = rootProject.projectDir.parentFile
     val uiLogic = repositoryRoot.resolve("android/app/src/main/assets/ui_logic.js")
     val uiLanguage = repositoryRoot.resolve("android/app/src/main/assets/ui_language.js")
+    val uiAudio = repositoryRoot.resolve("android/app/src/main/assets/ui_audio.js")
     val appScript = repositoryRoot.resolve("android/app/src/main/assets/app.js")
     val appStyles = repositoryRoot.resolve("android/app/src/main/assets/app.css")
     val appPage = repositoryRoot.resolve("android/app/src/main/assets/index.html")
     val uiTests = repositoryRoot.resolve("android/app/src/test/js/ui_logic.test.cjs")
 
     workingDir(repositoryRoot)
-    inputs.files(uiLogic, uiLanguage, appScript, appStyles, appPage, uiTests)
+    inputs.files(uiLogic, uiLanguage, uiAudio, appScript, appStyles, appPage, uiTests)
     commandLine("node", uiTests.absolutePath)
 }
 

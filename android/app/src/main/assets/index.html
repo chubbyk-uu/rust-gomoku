@@ -112,7 +112,11 @@
     </div>
     <div class="toggle-row">
       <span data-en="Move sounds">落子音效</span>
-      <button id="opt-sound" aria-pressed="true" data-en="On">开</button>
+      <button id="move-sound" aria-pressed="true" data-en="On" aria-label="落子音效" data-aria-en="Move sounds">开</button>
+    </div>
+    <div class="toggle-row">
+      <span data-en="Background music">背景音乐</span>
+      <button id="background-music" aria-pressed="true" data-en="On" aria-label="背景音乐" data-aria-en="Background music">开</button>
     </div>
     <div class="toggle-row" id="more-difficulty-row" hidden>
       <label for="more-difficulty" data-en="Casual difficulty">休闲难度</label>
@@ -172,7 +176,7 @@
     <details class="about-details">
       <summary data-en="Privacy policy">隐私政策</summary>
       <p data-en="rust_gomoku is an offline game by chubbyk-uu. It does not collect, transmit, or share personal data or gameplay data. It has no accounts, advertising, or analytics.">rust_gomoku 是 chubbyk-uu 开发的离线游戏。应用不收集、传输或共享个人数据及对局数据，无账号、广告或统计分析功能。</p>
-      <p data-en="The language preference is stored on your device. Clear the app’s storage in Android settings to delete it. Project links open in your browser.">语言偏好保存在本机，可在 Android 设置中清除应用存储来删除。项目链接会在浏览器中打开。</p>
+      <p data-en="Language and audio preferences are stored on your device. Clear the app’s storage in Android settings to delete them. Project links open in your browser.">语言和音频偏好保存在本机，可在 Android 设置中清除应用存储来删除。项目链接会在浏览器中打开。</p>
       <p><a href="https://github.com/chubbyk-uu/rust-gomoku/blob/master/docs/privacy-policy.md" data-en="View the public privacy policy">查看公开隐私政策</a></p>
       <p><a href="https://github.com/chubbyk-uu/rust-gomoku/issues/new" data-en="Contact the developer (public issue tracker)">联系开发者（公开问题区）</a></p>
     </details>
@@ -203,6 +207,7 @@
   <div id="toast" role="status"></div>
 
   <script src="ui_language.js"></script>
+  <script src="ui_audio.js"></script>
   <script src="ui_logic.js"></script>
   <script src="app.js"></script>
 </body>

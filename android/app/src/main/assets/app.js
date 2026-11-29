@@ -231,74 +231,13 @@ function haptic(ms) {
   try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* unsupported */ }
 }
 
-// Stone-placement sound, synthesized via Web Audio (no bundled asset). The
-// AudioContext starts suspended until a user gesture, so unlockAudio() is also
-// called from the first pointer interaction.
-let audioCtx = null;
-function unlockAudio() {
-  try {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      audioCtx = new AC();
-    }
-    if (audioCtx.state === "suspended") audioCtx.resume();
-  } catch (e) { /* audio unsupported */ }
-}
-function playStoneSound() {
-  if (!soundOn) return;
-  unlockAudio();
-  if (!audioCtx || audioCtx.state !== "running") return;
-  const ctx = audioCtx;
-  // Schedule ~20ms ahead: Android WebView's audio callback latency is large and
-  // jittery, so starting at ctx.currentTime lets the clock advance past the
-  // envelope's attack before it renders, truncating a variable amount of it and
-  // making the click sound randomly loud or soft. A small lookahead keeps every
-  // scheduled event in the future so the full envelope plays consistently.
-  const now = ctx.currentTime + 0.02;
-  // Sharp filtered noise burst — the wooden "clack".
-  const dur = 0.05;
-  const frames = Math.max(1, Math.floor(ctx.sampleRate * dur));
-  const buffer = ctx.createBuffer(1, frames, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < frames; i += 1) {
-    const decay = 1 - i / frames;
-    data[i] = (Math.random() * 2 - 1) * decay * decay;
-  }
-  const noise = ctx.createBufferSource();
-  noise.buffer = buffer;
-  const bandpass = ctx.createBiquadFilter();
-  bandpass.type = "bandpass";
-  bandpass.frequency.value = 1900;
-  bandpass.Q.value = 0.9;
-  const noiseGain = ctx.createGain();
-  noiseGain.gain.setValueAtTime(0.5, now);
-  noise.connect(bandpass);
-  bandpass.connect(noiseGain);
-  noiseGain.connect(ctx.destination);
-  noise.start(now);
-  noise.stop(now + dur);
-  // Low pitched "thock" body for weight.
-  const osc = ctx.createOscillator();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(230, now);
-  osc.frequency.exponentialRampToValueAtTime(120, now + 0.045);
-  const oscGain = ctx.createGain();
-  oscGain.gain.setValueAtTime(0.45, now);
-  oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
-  osc.connect(oscGain);
-  oscGain.connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + 0.05);
-}
-
 function render(state) {
   lastState = state;
   // play a click when exactly one stone was added since the last render
   // (covers both the human's confirmed move and each engine reply, but not
   // undo, new game, ghost previews, or the optimistic thinking re-render)
   if (prevMoveCount !== null && state.move_count === prevMoveCount + 1) {
-    playStoneSound();
+    if (soundOn) window.AndroidBridge?.playStoneSound?.();
   }
   prevMoveCount = state.move_count;
   // turn indicator
@@ -753,12 +692,9 @@ function bindEvents() {
     draw();
   });
 
-  const soundBtn = document.getElementById("opt-sound");
-  soundBtn.addEventListener("click", () => {
-    soundOn = !soundOn;
-    soundBtn.setAttribute("aria-pressed", String(soundOn));
-    soundBtn.textContent = soundOn ? tr("开", "On") : tr("关", "Off");
-    if (soundOn) unlockAudio();
+  bindAudioToggle("move-sound", tr, enabled => { soundOn = enabled; });
+  bindAudioToggle("background-music", tr, enabled => {
+    window.AndroidBridge?.setBackgroundMusic?.(enabled);
   });
 
   const mtInput = document.getElementById("opt-multithread");
@@ -776,10 +712,6 @@ function bindEvents() {
       });
     });
   }
-
-  // Resume the AudioContext on the first user gesture so engine-first moves can
-  // also play (Web Audio starts suspended until a gesture).
-  window.addEventListener("pointerdown", unlockAudio);
 
   if (positionChart) {
     positionChart.addEventListener("pointerdown", selectEstimateAtEvent);

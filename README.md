@@ -16,6 +16,8 @@ The desktop and Android interfaces support engine play and local two-player game
 
 The interface follows the system language by default, using Simplified Chinese for Chinese locales and English for other locales. Choose **Language** in the desktop settings or under **More** on Android to override it.
 
+Background music is on by default. The **Music** and **Move sounds** controls are independent and remember your choices. On desktop, audio may start with your first click or key press.
+
 | Mode | What it uses |
 |---|---|
 | **Pro** | Native `Mix9svq` NNUE and a per-move budget of **1 second** by default. Also supports 0.5, 2.5, and 5 seconds, a multithreaded search toggle, and a win-rate estimate chart. |

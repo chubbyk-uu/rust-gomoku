@@ -2,6 +2,7 @@ package io.github.chubbykuu.rustgomoku
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.JavascriptInterface
@@ -17,6 +18,7 @@ import org.json.JSONObject
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var viewModel: GameViewModel
+    private lateinit var audio: GameAudio
     private var bridge: WebAppBridge? = null
 
     companion object {
@@ -29,6 +31,8 @@ class MainActivity : ComponentActivity() {
         // Survives configuration changes, so the native handle and any in-flight
         // engine search outlive screen rotation.
         viewModel = ViewModelProvider(this)[GameViewModel::class.java]
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        audio = GameAudio(this)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler(
@@ -41,14 +45,11 @@ class MainActivity : ComponentActivity() {
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            settings.domStorageEnabled = true // Stores the local UI language preference.
-            // Allow the synthesized stone-placement sound to play; the page still
-            // resumes its AudioContext from a user gesture.
-            settings.mediaPlaybackRequiresUserGesture = false
+            settings.domStorageEnabled = true // Stores the local language and audio preferences.
             webViewClient = LocalContentWebViewClient(assetLoader)
         }
 
-        bridge = WebAppBridge(viewModel, webView).also {
+        bridge = WebAppBridge(viewModel, webView, audio).also {
             // Only the packaged asset origin can reach this interface; JavaScript
             // is enabled solely for the bundled game UI.
             webView.addJavascriptInterface(it, "AndroidBridge")
@@ -59,9 +60,20 @@ class MainActivity : ComponentActivity() {
         setContentView(webView)
     }
 
+    override fun onResume() {
+        super.onResume()
+        audio.resume()
+    }
+
+    override fun onPause() {
+        audio.pause()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         bridge?.release()
         bridge = null
+        audio.release()
         webView.destroy()
         super.onDestroy()
     }
@@ -107,7 +119,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Narrow JavaScript bridge. The page calls [request] with a JSON command and
+     * JavaScript bridge for controller requests and local audio. The page calls [request] with a JSON command and
      * a caller-generated callback id; the JSON response is delivered back to
      * `window.__onNativeResult(callbackId, responseJson)` on the UI thread.
      *
@@ -118,12 +130,23 @@ class MainActivity : ComponentActivity() {
     private class WebAppBridge(
         private val viewModel: GameViewModel,
         private val webView: WebView,
+        private val audio: GameAudio,
     ) {
         @Volatile
         private var active = true
 
         fun release() {
             active = false
+        }
+
+        @JavascriptInterface
+        fun playStoneSound() {
+            webView.post { if (active) audio.playStone() }
+        }
+
+        @JavascriptInterface
+        fun setBackgroundMusic(enabled: Boolean) {
+            webView.post { if (active) audio.setBackgroundMusic(enabled) }
         }
 
         @JavascriptInterface

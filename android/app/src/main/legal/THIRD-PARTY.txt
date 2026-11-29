@@ -15,6 +15,13 @@ The bundled Mix9svq networks and model210901.bin are distributed separately
 by Rapfi's Networks Repo under CC0-1.0. The upstream license is reproduced
 below. Model source: https://github.com/dhbloo/rapfi-networks
 
+Sunset Walk
+-----------
+Background music by KiluaBoy, released under CC0 1.0 Universal.
+The app uses a smaller Ogg Vorbis encode of the original loop.
+Source: https://opengameart.org/content/sunset-walk-ambient-quiet-sweet-loop
+The CC0 license text is reproduced below.
+
 SlowRenju and pygomoku
 ---------------------
 Copyright (C) 2012–2019 Tianyi Hao (SlowRenju)
@@ -247,7 +254,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-Rapfi network assets — CC0 1.0 Universal
+Rapfi network assets and Sunset Walk — CC0 1.0 Universal
 ========================================================================
 CC0 1.0 Universal
 
