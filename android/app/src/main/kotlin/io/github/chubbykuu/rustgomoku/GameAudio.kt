@@ -131,7 +131,7 @@ internal class GameAudio(private val context: Context) {
             true
         }
         try {
-            context.assets.openFd("audio/sunset-walk.ogg").use { track ->
+            context.assets.openFd("audio/warm-memories.ogg").use { track ->
                 player.setDataSource(track.fileDescriptor, track.startOffset, track.length)
             }
             player.prepareAsync()

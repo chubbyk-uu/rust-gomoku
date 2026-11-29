@@ -386,7 +386,7 @@ fn handle_client(
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
     let (path, query) = split_target(target);
-    if method == "GET" && path == "/audio/sunset-walk.ogg" {
+    if method == "GET" && path == "/audio/warm-memories.ogg" {
         let _ = write_background_music(&mut stream, &request);
         return;
     }
@@ -524,7 +524,7 @@ fn handle_client(
 }
 
 fn write_background_music(stream: &mut TcpStream, request: &str) -> std::io::Result<()> {
-    let track = include_bytes!("../../android/app/src/main/assets/audio/sunset-walk.ogg");
+    let track = include_bytes!("../../android/app/src/main/assets/audio/warm-memories.ogg");
     let len = track.len();
     let range = request
         .lines()
@@ -1232,7 +1232,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
         return;
       }
       if (!musicPlayer) {
-        musicPlayer = new Audio('/audio/sunset-walk.ogg');
+        musicPlayer = new Audio('/audio/warm-memories.ogg');
         musicPlayer.loop = true;
         musicPlayer.volume = 0.25;
       }
