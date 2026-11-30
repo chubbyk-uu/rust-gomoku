@@ -603,13 +603,14 @@ fn maybe_start_engine(state: Arc<Mutex<GameController>>) {
     let spawn_result = thread::Builder::new()
         .name("gomoku-gui-search".to_string())
         .spawn(move || {
-            let completion = catch_unwind(AssertUnwindSafe(|| task.run())).unwrap_or_else(|_| {
-                EngineSearchCompletion::failed_localized(
-                    generation,
-                    "引擎搜索线程异常退出。",
-                    "The engine search thread exited unexpectedly.",
-                )
-            });
+            let completion =
+                catch_unwind(AssertUnwindSafe(|| task.run_for_ui())).unwrap_or_else(|_| {
+                    EngineSearchCompletion::failed_localized(
+                        generation,
+                        "引擎搜索线程异常退出。",
+                        "The engine search thread exited unexpectedly.",
+                    )
+                });
             thread_state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -721,10 +722,10 @@ mod tests {
     fn desktop_gui_contains_difficulty_controls_and_result_dialog() {
         for marker in [
             "difficulty-select",
-            "入门 · d2 / w10 · 经典",
-            "普通 · d4 / w20 · 经典",
-            "高级 · d6 / w30 · 经典 + VCF",
-            "大师 · d8 / w40 · 经典 + VCF/VCT",
+            r#"data-en="Beginner">入门</option>"#,
+            r#"data-en="Normal">普通</option>"#,
+            r#"data-en="Advanced">高级</option>"#,
+            r#"data-en="Master">大师</option>"#,
             "time-limit-select",
             "0.5 秒 (500 ms)",
             "1 秒 (1000 ms)",
@@ -1043,6 +1044,18 @@ const INDEX_HTML: &str = r#"<!doctype html>
       <div id="status" class="status" data-en="Loading…">加载中...</div>
       <div id="error" class="error-text"></div>
       <div class="controls">
+        <div class="new-game">
+          <div id="start-vs-engine">
+            <button class="primary" onclick="newGame('black')" data-en="Play Black">执黑</button>
+            <button class="primary" onclick="newGame('white')" data-en="Play White">执白</button>
+          </div>
+          <button id="start-two-player" class="primary" onclick="startTwoPlayer()" hidden data-en="Start two-player game">开始双人对局</button>
+        </div>
+        <div class="actions">
+          <button id="undo-btn" class="warn" onclick="undo()" disabled data-en="Undo">悔棋</button>
+        </div>
+        <div class="hint" data-en="U Undo · R Restart">U 悔棋 · R 重新开局</div>
+        <div id="pending-notice" class="pending-notice" hidden></div>
         <div class="settings">
           <div class="setting-row">
             <span class="setting-label" data-en="Play">对战</span>
@@ -1068,10 +1081,10 @@ const INDEX_HTML: &str = r#"<!doctype html>
           <label class="setting-row" id="row-difficulty" for="difficulty-select" hidden>
             <span class="setting-label" data-en="Casual difficulty">休闲难度</span>
             <select id="difficulty-select" onchange="setDifficulty(this.value)">
-              <option value="beginner" data-en="Beginner · d2 / w10 · Classical">入门 · d2 / w10 · 经典</option>
-              <option value="normal" selected data-en="Normal · d4 / w20 · Classical">普通 · d4 / w20 · 经典</option>
-              <option value="senior" data-en="Advanced · d6 / w30 · Classical + VCF">高级 · d6 / w30 · 经典 + VCF</option>
-              <option value="master" data-en="Master · d8 / w40 · Classical + VCF/VCT">大师 · d8 / w40 · 经典 + VCF/VCT</option>
+              <option value="beginner" data-en="Beginner">入门</option>
+              <option value="normal" selected data-en="Normal">普通</option>
+              <option value="senior" data-en="Advanced">高级</option>
+              <option value="master" data-en="Master">大师</option>
             </select>
           </label>
           <label class="setting-row" id="row-time-limit" for="time-limit-select">
@@ -1107,18 +1120,6 @@ const INDEX_HTML: &str = r#"<!doctype html>
             </select>
           </label>
         </div>
-        <div id="pending-notice" class="pending-notice" hidden></div>
-        <div class="new-game">
-          <div id="start-vs-engine">
-            <button class="primary" onclick="newGame('black')" data-en="Play Black">执黑</button>
-            <button class="primary" onclick="newGame('white')" data-en="Play White">执白</button>
-          </div>
-          <button id="start-two-player" class="primary" onclick="startTwoPlayer()" hidden data-en="Start two-player game">开始双人对局</button>
-        </div>
-        <div class="actions">
-          <button id="undo-btn" class="warn" onclick="undo()" data-en="Undo">悔棋</button>
-        </div>
-        <div class="hint" data-en="U Undo · R Restart">U 悔棋 · R 重新开局</div>
       </div>
       <div class="kv" id="info"></div>
       <section class="position-estimate" id="position-estimate" aria-labelledby="position-title" hidden>
@@ -1213,12 +1214,13 @@ const INDEX_HTML: &str = r#"<!doctype html>
     }
     function maybePlayStoneSound() {
       if (!state) return;
-      if (prevMoveCount !== null && state.move_count === prevMoveCount + 1) {
-        // engine replies play here; the human's own move was already played on
-        // click (suppressNextSound) to avoid the HTTP round-trip latency
-        if (!suppressNextSound) playStoneSound();
-        suppressNextSound = false;
+      if (prevMoveCount !== null) {
+        // Subtract the human move already played on click. A single snapshot
+        // can contain both that move and the engine reply.
+        const newMoves = state.move_count - prevMoveCount;
+        if (newMoves > Number(suppressNextSound)) playStoneSound();
       }
+      suppressNextSound = false;
       prevMoveCount = state.move_count;
     }
     bindAudioToggle('move-sound', tr, enabled => { soundOn = enabled; });
@@ -1249,15 +1251,29 @@ const INDEX_HTML: &str = r#"<!doctype html>
     window.addEventListener('keydown', syncBackgroundMusic);
     document.addEventListener('visibilitychange', syncBackgroundMusic);
 
+    let refreshTimer;
+    let latestRequest = 0;
     async function api(path) {
-      const url = new URL(path, location.origin);
-      url.searchParams.set('lang', uiTag);
-      const res = await fetch(url, { method: path === '/state' ? 'GET' : 'POST' });
-      if (!res.ok) throw new Error(await res.text());
-      state = await res.json();
-      maybePlayStoneSound();
-      draw();
-      renderInfo();
+      const request = ++latestRequest;
+      clearTimeout(refreshTimer);
+      try {
+        const url = new URL(path, location.origin);
+        url.searchParams.set('lang', uiTag);
+        const res = await fetch(url, { method: path === '/state' ? 'GET' : 'POST' });
+        if (!res.ok) throw new Error(await res.text());
+        const snapshot = await res.json();
+        if (request !== latestRequest) return;
+        state = snapshot;
+        maybePlayStoneSound();
+        draw();
+        renderInfo();
+      } finally {
+        if (request === latestRequest) {
+          suppressNextSound = false;
+          const casualThinking = state?.engine_thinking && state.params.clock_mode === 'untimed';
+          refreshTimer = setTimeout(refresh, casualThinking ? 50 : 500);
+        }
+      }
     }
     const browserTab = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     function registerBrowserTab() {
@@ -1318,7 +1334,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
         p.rule === 'renju' ? tr('有禁手', 'Renju') : tr('无禁手', 'Freestyle'),
       ];
       if (p.mode !== 'two_player') {
-        curParts.push(p.clock_mode === 'timed' ? '专业' : tr('休闲', 'Casual'));
+        curParts.push(p.clock_mode === 'timed' ? tr('专业', 'Pro') : tr('休闲', 'Casual'));
       }
       notice.textContent = tr(`当前对局仍为「${curParts.join(' / ')}」，点击下方开局按钮后才会切换为新设置。`, `Current game: ${curParts.join(' / ')}. Start a new game to apply the changes.`);
       notice.hidden = false;
@@ -1355,7 +1371,9 @@ const INDEX_HTML: &str = r#"<!doctype html>
       const side = state && state.human_side === -1 ? 'white' : 'black';
       newGame(side);
     }
-    function undo() { api('/undo').catch(showError); }
+    function undo() {
+      if (state?.can_undo) api('/undo').catch(showError);
+    }
     function closeResult() {
       const backdrop = document.getElementById('result-backdrop');
       backdrop.classList.remove('open');
@@ -1709,8 +1727,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
       mtToggle.checked = p.threads > 1;
       mtToggle.disabled = !!state.engine_thinking;
       mtLabel.textContent = p.threads > 1 ? tr(`开启（${p.threads} 线程）`, `On (${p.threads} threads)`) : tr('关闭（单线程）', 'Off (1 thread)');
-      // Undo is rejected server-side while the engine thinks; disable it to match.
-      document.getElementById('undo-btn').disabled = !!state.engine_thinking;
+      document.getElementById('undo-btn').disabled = !state.can_undo;
       renderRuleButtons();
       renderClockButtons();
       renderModeButtons();
@@ -1720,7 +1737,6 @@ const INDEX_HTML: &str = r#"<!doctype html>
     }
     renderModeButtons();
     registerBrowserTab();
-    setInterval(refresh, 500);
     refresh();
   </script>
 </body>

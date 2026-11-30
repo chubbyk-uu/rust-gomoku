@@ -79,10 +79,12 @@ function formatTimeLimit(ms) {
 let lastState = null;     // latest controller snapshot
 let ghost = null;         // pending stone awaiting same-point confirmation: {x,y}
 let busy = false;         // a native round-trip (incl. engine search) is running
-let showNumbers = false;  // render every move number vs. only the last marker
+const moveNumbersKey = "gomoku.showMoveNumbers";
+let showNumbers = localStorage.getItem(moveNumbersKey) === "on";
 let soundOn = true;       // play a click when a stone is placed
 let prevMoveCount = null; // tracks placements to trigger the stone sound
 let announcedResult = null;
+let activeDialog = null;
 
 // Board geometry, recomputed on resize (CSS-pixel logical space).
 let size = 0, cell = 0, margin = 0;
@@ -412,12 +414,16 @@ function fillAdvanced(res, params) {
 }
 
 function setResultOpen(open) {
-  const dialog = document.getElementById("result-dialog");
-  const backdrop = document.getElementById("result-backdrop");
-  dialog.classList.toggle("open", open);
-  dialog.setAttribute("aria-hidden", String(!open));
-  backdrop.classList.toggle("open", open);
-  backdrop.setAttribute("aria-hidden", String(!open));
+  if (open) {
+    openDialog(
+      document.getElementById("result-dialog"),
+      document.getElementById("result-backdrop"),
+      document.getElementById("btn-result-close"),
+      document.getElementById("btn-newgame"),
+    );
+  } else {
+    closeDialog(document.getElementById("result-dialog"));
+  }
 }
 
 function showResultIfNeeded(state) {
@@ -440,9 +446,7 @@ function showResultIfNeeded(state) {
  * ===================================================================== */
 async function applyAndContinue(response) {
   if (!response.ok) {
-    statusMsg.textContent = (response.error && response.error.message) || tr("请求失败", "Request failed");
-    statusMsg.classList.add("error");
-    return;
+    throw new Error(response.error?.message || tr("请求失败", "Request failed"));
   }
   let state = response.state;
   render(state);
@@ -450,13 +454,16 @@ async function applyAndContinue(response) {
   while (state.params.mode !== "two_player" && state.winner === EMPTY && !state.draw && state.side_to_move !== state.human_side) {
     const settledState = state;
     render(UiLogic.engineThinkingState(state, tr));
-    const moved = await nativeRequest({ op: "engine_move" });
-    if (!moved.ok) {
-      const message = (moved.error && moved.error.message) || tr("引擎落子失败", "The engine could not play a move");
-      render({ ...settledState, engine_thinking: false, status: message, error: message });
-      break;
+    try {
+      const moved = await nativeRequest({ op: "engine_move" });
+      if (!moved.ok) {
+        throw new Error(moved.error?.message || tr("引擎落子失败", "The engine could not play a move"));
+      }
+      state = moved.state;
+    } catch (err) {
+      render(settledState);
+      throw err;
     }
-    state = moved.state;
     render(state);
     if (state.error) break;
   }
@@ -469,9 +476,19 @@ async function guarded(fn) {
   }
   busy = true;
   if (lastState) render(lastState);
-  try { await fn(); }
-  catch (err) { statusMsg.textContent = String(err); statusMsg.classList.add("error"); }
-  finally { busy = false; if (lastState) render(lastState); }
+  let errorMessage;
+  try {
+    await fn();
+  } catch (err) {
+    errorMessage = err?.message || String(err);
+  } finally {
+    busy = false;
+    if (lastState) render(lastState);
+  }
+  if (errorMessage) {
+    statusMsg.textContent = errorMessage;
+    statusMsg.classList.add("error");
+  }
   return true;
 }
 
@@ -510,13 +527,37 @@ function onBoardTap(evt) {
 }
 
 /* ===================================================================== *
- * Bottom sheets.
+ * Dialogs.
  * ===================================================================== */
+function openDialog(dialog, backdrop, initialFocus, returnFocus) {
+  if (activeDialog?.dialog === dialog) return;
+  if (activeDialog) closeDialog(activeDialog.dialog);
+  activeDialog = { dialog, backdrop, returnFocus };
+  UiLogic.setDialogOpen(dialog, backdrop, true);
+  initialFocus.focus();
+  document.getElementById("app").inert = true;
+}
+
+function closeDialog(dialog) {
+  if (activeDialog?.dialog !== dialog) return;
+  const { backdrop, returnFocus } = activeDialog;
+  activeDialog = null;
+  document.getElementById("app").inert = false;
+  (returnFocus.disabled ? document.getElementById("btn-more") : returnFocus).focus();
+  UiLogic.setDialogOpen(dialog, backdrop, false);
+}
+
 function openSheet(name) {
-  UiLogic.setSheetOpen(document, name, true);
+  const dialog = document.getElementById("sheet-" + name);
+  openDialog(
+    dialog,
+    document.querySelector(`.sheet-backdrop[data-backdrop="${name}"]`),
+    dialog.querySelector(name === "more" ? "#opt-numbers" : "[data-close]"),
+    document.getElementById(name === "newgame" ? "btn-newgame" : "btn-more"),
+  );
 }
 function closeSheet(name) {
-  UiLogic.setSheetOpen(document, name, false);
+  closeDialog(document.getElementById("sheet-" + name));
 }
 
 function bindAboutSheet() {
@@ -586,6 +627,7 @@ function bindEvents() {
   canvas.addEventListener("click", onBoardTap);
 
   document.getElementById("btn-undo").addEventListener("click", () => guarded(async () => {
+    if (!lastState?.can_undo) return;
     ghost = null;
     await applyAndContinue(await nativeRequest({ op: "undo" }));
   }));
@@ -612,6 +654,12 @@ function bindEvents() {
   for (const el of document.querySelectorAll(".sheet-backdrop")) {
     el.addEventListener("click", () => closeSheet(el.dataset.backdrop));
   }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && activeDialog) {
+      event.preventDefault();
+      closeDialog(activeDialog.dialog);
+    }
+  });
 
   bindSegmented("opt-gamemode");
   document.getElementById("opt-gamemode").addEventListener("click", (e) => {
@@ -685,10 +733,15 @@ function bindEvents() {
   }
 
   const numBtn = document.getElementById("opt-numbers");
-  numBtn.addEventListener("click", () => {
-    showNumbers = !showNumbers;
+  function renderMoveNumbersButton() {
     numBtn.setAttribute("aria-pressed", String(showNumbers));
     numBtn.textContent = showNumbers ? tr("开", "On") : tr("关", "Off");
+  }
+  renderMoveNumbersButton();
+  numBtn.addEventListener("click", () => {
+    showNumbers = !showNumbers;
+    localStorage.setItem(moveNumbersKey, showNumbers ? "on" : "off");
+    renderMoveNumbersButton();
     draw();
   });
 

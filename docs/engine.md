@@ -33,10 +33,10 @@ Pro mode uses iterative deepening with a 1-second default and 0.5-, 2.5-, and 5-
 |---|---|---|
 | Beginner | 2 / 10 | Off |
 | Normal | 4 / 20 | Off |
-| Senior | 6 / 30 | VCF |
+| Advanced | 6 / 30 | VCF |
 | Master | 8 / 40 | VCF and VCT |
 
-Normal is the default difficulty when Casual mode is selected. Pro's win-rate curve displays a model estimate during play.
+Normal is the default difficulty when Casual mode is selected. In desktop and Android games, the engine commits a successful Casual reply after at least 400 ms at every difficulty. Searches that take longer can commit their result immediately. The reported search time measures the search itself. Pro's win-rate curve displays a model estimate during play.
 
 ## Coordinates and source map
 

@@ -35,7 +35,7 @@
       <p class="position-caption" id="position-point"></p>
     </section>
     <nav id="actionbar">
-      <button id="btn-undo" class="warn" data-en="Undo">悔棋</button>
+      <button id="btn-undo" class="warn" disabled data-en="Undo">悔棋</button>
       <button id="btn-newgame" class="primary" data-en="New game">新局</button>
       <button id="btn-more" data-en="More">更多</button>
     </nav>
@@ -43,10 +43,10 @@
 
   <!-- New game sheet -->
   <div class="sheet-backdrop" data-backdrop="newgame" aria-hidden="true"></div>
-  <section class="sheet newgame-sheet" id="sheet-newgame" role="dialog" aria-modal="true" aria-hidden="true">
+  <section class="sheet newgame-sheet" id="sheet-newgame" role="dialog" aria-modal="true" aria-labelledby="newgame-title" aria-hidden="true" inert>
     <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-heading">
-      <h2 data-en="New game">开始新对局</h2>
+      <h2 id="newgame-title" data-en="New game">开始新对局</h2>
       <button class="sheet-close" type="button" data-close="newgame" aria-label="关闭" data-aria-en="Close">×</button>
     </div>
     <div class="game-options">
@@ -104,8 +104,8 @@
 
   <!-- More / advanced sheet -->
   <div class="sheet-backdrop" data-backdrop="more" aria-hidden="true"></div>
-  <section class="sheet" id="sheet-more" role="dialog" aria-modal="true" aria-hidden="true">
-    <h2 data-en="More">更多</h2>
+  <section class="sheet" id="sheet-more" role="dialog" aria-modal="true" aria-labelledby="more-title" aria-hidden="true" inert>
+    <h2 id="more-title" data-en="More">更多</h2>
     <div class="toggle-row">
       <span data-en="Show move numbers">显示全部手数</span>
       <button id="opt-numbers" aria-pressed="false" data-en="Off">关</button>
@@ -169,14 +169,14 @@
   </section>
 
   <div class="sheet-backdrop" data-backdrop="about" aria-hidden="true"></div>
-  <section class="sheet" id="sheet-about" role="dialog" aria-modal="true" aria-labelledby="about-title" aria-hidden="true">
+  <section class="sheet" id="sheet-about" role="dialog" aria-modal="true" aria-labelledby="about-title" aria-hidden="true" inert>
     <h2 id="about-title" data-en="About rust_gomoku">关于 rust_gomoku</h2>
     <p id="about-version" hidden></p>
     <p><a id="about-source" href="https://github.com/chubbyk-uu/rust-gomoku" data-en="Source code for this version">本版本源代码</a></p>
     <details class="about-details">
       <summary data-en="Privacy policy">隐私政策</summary>
       <p data-en="rust_gomoku is an offline game by chubbyk-uu. It does not collect, transmit, or share personal data or gameplay data. It has no accounts, advertising, or analytics.">rust_gomoku 是 chubbyk-uu 开发的离线游戏。应用不收集、传输或共享个人数据及对局数据，无账号、广告或统计分析功能。</p>
-      <p data-en="Language and audio preferences are stored on your device. Clear the app’s storage in Android settings to delete them. Project links open in your browser.">语言和音频偏好保存在本机，可在 Android 设置中清除应用存储来删除。项目链接会在浏览器中打开。</p>
+      <p data-en="Language, audio, and move-number display preferences are stored on your device. Clear the app’s storage in Android settings to delete them. Project links open in your browser.">语言、音频和手数显示偏好保存在本机，可在 Android 设置中清除应用存储来删除。项目链接会在浏览器中打开。</p>
       <p><a href="https://github.com/chubbyk-uu/rust-gomoku/blob/master/docs/privacy-policy.md" data-en="View the public privacy policy">查看公开隐私政策</a></p>
       <p><a href="https://github.com/chubbyk-uu/rust-gomoku/issues/new" data-en="Contact the developer (public issue tracker)">联系开发者（公开问题区）</a></p>
     </details>
@@ -194,7 +194,7 @@
   </section>
 
   <div id="result-backdrop" aria-hidden="true"></div>
-  <section id="result-dialog" role="dialog" aria-modal="true" aria-labelledby="result-title" aria-hidden="true">
+  <section id="result-dialog" role="dialog" aria-modal="true" aria-labelledby="result-title" aria-hidden="true" inert>
     <div id="result-mark" aria-hidden="true"></div>
     <h2 id="result-title" data-en="Game over">对局结束</h2>
     <p id="result-message"></p>

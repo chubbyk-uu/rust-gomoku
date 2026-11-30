@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -63,6 +63,7 @@ impl UiText {
 
 pub const DEFAULT_TIME_LIMIT_MS: u32 = 1000;
 pub const SUPPORTED_TIME_LIMITS_MS: &[u32] = &[500, 1000, 2500, 5000];
+const CASUAL_MIN_REPLY_TIME: Duration = Duration::from_millis(400);
 /// Default TT bucket bits for interactive desktop GUI & Android play: `20` (32 MiB).
 pub const DEFAULT_INTERACTIVE_TT_BITS: u32 = 20;
 
@@ -300,6 +301,7 @@ pub struct GameStateSnapshot {
     pub draw: bool,
     pub move_count: usize,
     pub can_play: bool,
+    pub can_undo: bool,
     pub engine_thinking: bool,
     pub status: String,
     pub error: Option<String>,
@@ -657,6 +659,20 @@ impl GameController {
         }
     }
 
+    fn can_undo(&self) -> bool {
+        !self.engine_thinking
+            && match self.mode {
+                GameMode::TwoPlayer => self.board.move_count() > 0,
+                GameMode::VsEngine => self
+                    .board
+                    .move_history()
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .any(|played| played.side == self.human_side),
+            }
+    }
+
     pub fn undo_turn(&mut self) {
         if self.engine_thinking {
             self.error = Some(UiText::new(
@@ -666,7 +682,7 @@ impl GameController {
             return;
         }
         self.error = None;
-        if self.board.move_count() == 0 {
+        if !self.can_undo() {
             self.error = Some(UiText::new(
                 "当前没有可悔棋步。",
                 "There are no moves to undo.",
@@ -707,19 +723,7 @@ impl GameController {
         self.last_result = None;
         self.last_trace = None;
         self.last_search_ms = None;
-        self.status = if self.board.side_to_move() == self.human_side {
-            UiText::new("已悔棋，请继续落子。", "Moves undone. Your turn.")
-        } else if self.board.move_count() == 0 && self.human_side == WHITE {
-            UiText::new(
-                "已撤回引擎首手；点击“我执白”可重新让引擎开局。",
-                "Opening move undone. Choose Play White to let the engine start again.",
-            )
-        } else {
-            UiText::new(
-                "已悔棋，当前不是你的回合。",
-                "Moves undone. It is the engine’s turn.",
-            )
-        };
+        self.status = UiText::new("已悔棋，请继续落子。", "Moves undone. Your turn.");
     }
 
     pub fn set_difficulty(&mut self, difficulty: SearchDifficulty) {
@@ -1021,6 +1025,7 @@ impl GameController {
             draw: self.board.is_draw(),
             move_count: self.board.move_count(),
             can_play: self.can_human_play(),
+            can_undo: self.can_undo(),
             engine_thinking: self.engine_thinking,
             status: self.status.in_language(language),
             error: self.error.as_ref().map(|error| error.in_language(language)),
@@ -1141,6 +1146,24 @@ impl GameController {
 impl EngineSearchTask {
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Runs on a frontend worker, pacing successful Casual replies before the
+    /// caller commits the move. The search result retains its measured search time.
+    pub fn run_for_ui(self) -> EngineSearchCompletion {
+        if self.limits.time_limit_ms.is_some() {
+            return self.run();
+        }
+
+        let started = Instant::now();
+        let completion = self.run();
+        if matches!(completion.outcome, EngineSearchOutcome::Completed { .. }) {
+            let remaining = CASUAL_MIN_REPLY_TIME.saturating_sub(started.elapsed());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+        }
+        completion
     }
 
     pub fn run(mut self) -> EngineSearchCompletion {
@@ -1398,6 +1421,24 @@ mod tests {
     }
 
     #[test]
+    fn casual_ui_search_paces_fast_replies_before_commit() {
+        let mut controller = shallow_controller();
+        assert!(controller.new_game(WHITE, RuleSet::Freestyle, GameMode::VsEngine));
+        let task = controller.prepare_engine_search().unwrap();
+        let started = Instant::now();
+        let completion = task.run_for_ui();
+
+        assert!(started.elapsed() >= CASUAL_MIN_REPLY_TIME);
+        assert!(controller.commit_engine_search(completion));
+        let snapshot = controller.snapshot();
+        assert_eq!(snapshot.move_count, 1);
+        assert_eq!(
+            snapshot.last_result.unwrap().move_xy,
+            [BOARD_SIZE / 2, BOARD_SIZE / 2]
+        );
+    }
+
+    #[test]
     fn undo_keeps_controller_consistent() {
         let mut controller = shallow_controller();
         assert!(controller.new_game(BLACK, RuleSet::Freestyle, GameMode::VsEngine));
@@ -1409,6 +1450,30 @@ mod tests {
         let snapshot = controller.snapshot();
         assert_eq!(snapshot.move_count, 0);
         assert!(snapshot.can_play);
+    }
+
+    #[test]
+    fn white_human_undo_preserves_the_engine_opening() {
+        let mut controller = shallow_controller();
+        assert!(controller.new_game(WHITE, RuleSet::Freestyle, GameMode::VsEngine));
+        let opening = controller.prepare_engine_search().unwrap().run();
+        assert!(controller.commit_engine_search(opening));
+        let opening = controller.snapshot();
+        assert!(!opening.can_undo);
+        controller.undo_turn();
+        assert_eq!(controller.snapshot().moves, opening.moves);
+
+        assert!(controller.play_human(8, 7));
+        let reply = controller.prepare_engine_search().unwrap().run();
+        assert!(!controller.snapshot().can_undo);
+        assert!(controller.commit_engine_search(reply));
+        assert!(controller.snapshot().can_undo);
+        controller.undo_turn();
+
+        let settled = controller.snapshot();
+        assert_eq!(settled.moves, opening.moves);
+        assert!(settled.can_play);
+        assert!(!settled.can_undo);
     }
 
     #[test]

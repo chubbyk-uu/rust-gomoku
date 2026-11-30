@@ -37,6 +37,6 @@ The public [Android privacy policy](privacy-policy.md) is available in English a
 - Kotlin keeps the native handle in the ViewModel across configuration changes and serializes requests on a background thread. The WebView loads bundled content through `WebViewAssetLoader` and receives state on the UI thread.
 - The WebView restricts navigation to the bundled asset origin and disables file and content access. The app manifest has no Internet permission.
 - The mobile UI supports both orientations, tap-to-preview and tap-to-confirm, forbidden-point indicators, and Pro win-rate estimates. `testMobileUi` covers interface state. For mobile UI changes, check rotation, busy controls, and undo on a device.
-- **More** has separate switches for music and move sounds. Both are on by default, and the app remembers changes locally. Android plays the bundled music in the foreground and uses a preloaded SoundPool sample for confirmed moves.
+- **More** has separate switches for music and move sounds. Both are on by default, and the app remembers changes locally. Android plays the bundled music in the foreground and plays a preloaded SoundPool sample for confirmed moves. The sample renders the desktop Web Audio move sound in advance.
 
 The initial delivery plan and device checks are in the [Android archive](archive/README.md#android).

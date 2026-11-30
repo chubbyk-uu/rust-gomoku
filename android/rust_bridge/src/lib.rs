@@ -286,7 +286,7 @@ fn dispatch_request(
                     "The engine cannot move in the current position.",
                 ));
             };
-            let completion = task.run();
+            let completion = task.run_for_ui();
             controller
                 .lock()
                 .map_err(|_| BridgeError::internal("Game controller is unavailable."))?

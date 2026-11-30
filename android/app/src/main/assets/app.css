@@ -83,6 +83,10 @@ body { user-select: none; -webkit-user-select: none; }
   .chip {
     padding: 6px 4px;
     text-align: center;
+    display: grid;
+    place-items: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -164,7 +168,7 @@ canvas#board {
 }
 .position-caption {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.35;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -252,6 +256,7 @@ button:disabled { opacity: 0.45; }
   max-height: min(90dvh, 720px);
   overflow-y: auto;
 }
+.sheet:not(.open), #result-dialog:not(.open) { visibility: hidden; }
 .sheet.open { transform: translateY(0); }
 .sheet h2 { margin: 0 0 14px; font-size: 17px; }
 .field { margin-bottom: 16px; }
@@ -338,7 +343,6 @@ button:disabled { opacity: 0.45; }
   color: var(--accent);
   box-shadow: 0 1px 4px rgba(25, 23, 20, 0.12);
 }
-#opt-difficulty,
 .option-select {
   width: 100%;
   height: 44px;
@@ -352,6 +356,17 @@ button:disabled { opacity: 0.45; }
   color: var(--ink);
   font-size: 15px;
   font-weight: 600;
+}
+
+@media (max-width: 520px), (orientation: landscape) {
+  #opt-difficulty {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #opt-difficulty button {
+    min-height: 48px;
+    overflow-wrap: anywhere;
+  }
 }
 .more-select {
   min-height: 38px;
@@ -649,7 +664,8 @@ details.advanced > summary {
   }
   #position-estimate {
     grid-area: estimate;
-    align-self: start;
+    min-height: 0;
+    overflow-y: auto;
   }
   #position-chart {
     height: 92px;
@@ -670,7 +686,7 @@ details.advanced > summary {
     gap: 10px;
   }
   #app-title { font-size: 20px; }
-  #meta { justify-content: flex-start; }
+  #meta { justify-content: flex-start; flex-wrap: wrap; max-width: 100%; }
   #statusbar {
     grid-area: status;
     min-height: 58px;
@@ -711,4 +727,18 @@ details.advanced > summary {
   #difficulty-dialog .sheet-handle {
     display: none;
   }
+}
+
+@media (orientation: landscape) and (max-width: 640px) {
+  .newgame-sheet { width: min(390px, 64vw); }
+  .newgame-sheet .option-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 400px) {
+  #app { row-gap: 8px; }
+  #titlebar { gap: 6px; }
+  #position-chart { height: 52px; }
 }

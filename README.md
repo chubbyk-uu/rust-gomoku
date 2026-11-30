@@ -21,7 +21,7 @@ Background music is on by default. The **Music** and **Move sounds** controls ar
 | Mode | What it uses |
 |---|---|
 | **Pro** | Native `Mix9svq` NNUE and a per-move budget of **1 second** by default. Also supports 0.5, 2.5, and 5 seconds, a multithreaded search toggle, and a win-rate estimate chart. |
-| **Casual** | Classical fixed-depth search at Beginner, Normal, Senior, or Master. It runs without NNUE weights. |
+| **Casual** | Classical fixed-depth search at Beginner, Normal, Advanced, or Master. It runs without NNUE weights. |
 
 ## Screenshots
 

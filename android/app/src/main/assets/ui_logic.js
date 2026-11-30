@@ -38,9 +38,8 @@
 
   function syncBusyControls(document_, busy, state) {
     const engineThinking = Boolean(state && state.engine_thinking);
-    const moveCount = state ? state.move_count : 0;
     document_.getElementById("btn-undo").disabled =
-      busy || engineThinking || moveCount === 0;
+      busy || engineThinking || !state?.can_undo;
     document_.getElementById("btn-newgame").disabled = busy || engineThinking;
     document_.getElementById("btn-start").disabled = busy || engineThinking;
     for (const button of document_.querySelectorAll(
@@ -54,15 +53,11 @@
     }
   }
 
-  function setSheetOpen(document_, name, open) {
-    const sheet = document_.getElementById("sheet-" + name);
-    const backdrop = document_.querySelector(
-      `.sheet-backdrop[data-backdrop="${name}"]`,
-    );
-    sheet.classList.toggle("open", open);
-    sheet.setAttribute("aria-hidden", String(!open));
+  function setDialogOpen(dialog, backdrop, open) {
+    dialog.inert = !open;
+    dialog.classList.toggle("open", open);
+    dialog.setAttribute("aria-hidden", String(!open));
     backdrop.classList.toggle("open", open);
-    backdrop.setAttribute("aria-hidden", String(!open));
   }
 
   function gameResult(state, tr = zh => zh) {
@@ -100,7 +95,7 @@
     boardDimensions,
     engineThinkingState,
     gameResult,
-    setSheetOpen,
+    setDialogOpen,
     syncBusyControls,
   };
 });

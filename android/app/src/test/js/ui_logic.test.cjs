@@ -9,7 +9,7 @@ const {
   boardDimensions,
   engineThinkingState,
   gameResult,
-  setSheetOpen,
+  setDialogOpen,
   syncBusyControls,
 } = require("../../main/assets/ui_logic.js");
 
@@ -54,22 +54,15 @@ function fakeDocument() {
     "btn-undo": element(),
     "btn-newgame": element(),
     "btn-start": element(),
-    "sheet-newgame": element(),
     "more-difficulty": element(),
     "more-timelimit": element(),
     "opt-multithread": element(),
   };
   const options = [element(), element(), element(), element()];
-  const backdrop = element();
   return {
     elements,
     options,
-    backdrop,
     getElementById: (id) => elements[id],
-    querySelector: (selector) => {
-      assert.equal(selector, '.sheet-backdrop[data-backdrop="newgame"]');
-      return backdrop;
-    },
     querySelectorAll: (selector) => {
       assert.equal(
         selector,
@@ -105,7 +98,7 @@ test("busy and engine thinking disable every new-game control", () => {
 
   syncBusyControls(document_, true, {
     engine_thinking: false,
-    move_count: 4,
+    can_undo: true,
   });
   assert.equal(document_.elements["btn-undo"].disabled, true);
   assert.equal(document_.elements["btn-newgame"].disabled, true);
@@ -117,7 +110,7 @@ test("busy and engine thinking disable every new-game control", () => {
 
   syncBusyControls(document_, false, {
     engine_thinking: false,
-    move_count: 4,
+    can_undo: true,
   });
   assert.equal(document_.elements["btn-undo"].disabled, false);
   assert.equal(document_.elements["btn-newgame"].disabled, false);
@@ -126,23 +119,21 @@ test("busy and engine thinking disable every new-game control", () => {
   assert.equal(document_.elements["more-timelimit"].disabled, false);
   assert.equal(document_.elements["opt-multithread"].disabled, false);
   assert.ok(document_.options.every((button) => !button.disabled));
+
+  syncBusyControls(document_, false, { engine_thinking: false, can_undo: false });
+  assert.equal(document_.elements["btn-undo"].disabled, true);
 });
 
-test("sheet visibility and aria-hidden stay synchronized", () => {
-  const document_ = fakeDocument();
-  const sheet = document_.elements["sheet-newgame"];
-
-  setSheetOpen(document_, "newgame", true);
-  assert.equal(sheet.classList.contains("open"), true);
-  assert.equal(sheet.getAttribute("aria-hidden"), "false");
-  assert.equal(document_.backdrop.classList.contains("open"), true);
-  assert.equal(document_.backdrop.getAttribute("aria-hidden"), "false");
-
-  setSheetOpen(document_, "newgame", false);
-  assert.equal(sheet.classList.contains("open"), false);
-  assert.equal(sheet.getAttribute("aria-hidden"), "true");
-  assert.equal(document_.backdrop.classList.contains("open"), false);
-  assert.equal(document_.backdrop.getAttribute("aria-hidden"), "true");
+test("opening and closing a dialog keeps its visibility and inert state synchronized", () => {
+  const dialog = element();
+  const backdrop = element();
+  for (const open of [true, false]) {
+    setDialogOpen(dialog, backdrop, open);
+    assert.equal(dialog.classList.contains("open"), open);
+    assert.equal(dialog.getAttribute("aria-hidden"), String(!open));
+    assert.equal(dialog.inert, !open);
+    assert.equal(backdrop.classList.contains("open"), open);
+  }
 });
 
 test("game result distinguishes the human outcome", () => {
@@ -211,8 +202,11 @@ test("the packaged page wires all tested UI helpers before app startup", () => {
   assert.match(appScript, /UiLogic\.syncBusyControls\(document, busy, state\)/);
   assert.match(appScript, /UiLogic\.boardDimensions\(/);
   assert.match(appScript, /render\(UiLogic\.engineThinkingState\(state, tr\)\)/);
-  assert.match(appScript, /UiLogic\.setSheetOpen\(document, name, true\)/);
-  assert.match(appScript, /UiLogic\.setSheetOpen\(document, name, false\)/);
+  assert.match(appScript, /UiLogic\.setDialogOpen\(dialog, backdrop, true\)/);
+  assert.match(appScript, /UiLogic\.setDialogOpen\(dialog, backdrop, false\)/);
+  for (const id of ["sheet-newgame", "sheet-more", "sheet-about", "result-dialog"]) {
+    assert.match(page, new RegExp(`id="${id}"[^>]*aria-hidden="true" inert`));
+  }
   assert.match(appScript, /UiLogic\.gameResult\(state, tr\)/);
   assert.match(appScript, /op: "set_difficulty", difficulty/);
   assert.match(appScript, /op: "set_time_limit", time_limit_ms/);
