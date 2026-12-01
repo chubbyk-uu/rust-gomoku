@@ -56,6 +56,24 @@ The first differing move occurred at a median of ply 14 across 96 divergent game
 
 There were zero protocol failures and zero watchdog timeouts. In `bal_renju_p5_27`, Rapfi lost with a Black overline at the sole empty intersection after 224 legal plies. Rust mean, median, P95, and maximum move times were 761.9, 970.0, 975.4, and 983.0 ms. Rapfi's were 771.9, 970.6, 974.8, and 1041.8 ms. The logs and paired summary are in ignored `target/match-results/ray-renju-balanced-repeat.GYUqbnBB/`.
 
+### Renju 1T turn-budget comparison
+
+The same binaries and 50 balanced opening pairs played two successive 100-game batches at ten concurrent games. Rust used a 1250 ms turn budget in the first batch and 1000 ms in the second. Rapfi used 1000 ms in both. Both batches used one thread per engine, the same Mix9svq weights and 32 MiB TT, engine state reuse, and the same opening coordinates and colors.
+
+| Rust / Rapfi budget | W–L–D | Score and paired 95% interval | Elo | Black / White score | Wall time |
+|---|---:|---:|---:|---:|---:|
+| 1250 / 1000 ms | 45–40–15 | 52.50% [46.96%, 58.04%] | +17.39 | 57.00% / 48.00% | 13.3 min |
+| 1000 / 1000 ms | 43–40–17 | 51.50% [46.83%, 56.17%] | +10.43 | 52.00% / 51.00% | 11.7 min |
+
+The estimated gain was **+1.00 percentage point** with a paired 95% interval of **[−5.00, +7.50]** points across 50 opening pairs. Fifteen game results improved and thirteen worsened. Of the 28 changed results, 27 first diverged on a move that used at least 90% of the moving engine's turn allowance in both runs. The match logs recorded elapsed time and moves. Completed depth and node counts are unavailable for this comparison.
+
+| Rust budget | Rust mean / median / P95 / max (ms) | Rapfi mean / median / P95 / max (ms) |
+|---|---|---|
+| 1250 ms | 923.3 / 1220.1 / 1226.8 / 1238.9 | 761.8 / 970.7 / 976.2 / 1067.8 |
+| 1000 ms | 762.2 / 970.4 / 977.4 / 995.3 | 774.4 / 970.9 / 976.6 / 1095.0 |
+
+There were zero protocol failures and zero watchdog timeouts. In the 1250 ms batch, Rust lost one game with a Black overline at the sole empty intersection after 224 legal plies. The raw results and comparison are in ignored `target/match-results/ray-renju-1250ms-j10.OdDEJgAU/` and `target/match-results/ray-renju-1000ms-j10.7w6GpOGj/`.
+
 ## 2026-11-28 — Route A correctness fixes and 600 games
 
 Route A reused native NNUE evaluators in Gomocup and changed VNNI kernels, board pattern caching, move records, and some search extensions and history updates. The audited build restored policy-buffer initialization and synchronized the Renju forbidden-loss board state with referee adjudication. A 30-position fixed-depth regression matched Route A's moves, scores, depths, nodes, and PVs after the two fixes. The 13 pinned classical diffs also passed.
