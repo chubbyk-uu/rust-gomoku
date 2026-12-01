@@ -403,7 +403,7 @@ function fillAdvanced(res, params) {
   const limitLabel = formatTimeLimit(params.time_limit_ms || 1000);
   const usedNnue = res ? Boolean(res.used_nnue) : Boolean(params.use_nnue);
   set("eval", isTimed ? (usedNnue ? "NNUE (Mix9svq · FastEngine)" : tr("经典评估（未找到权重）", "Classical evaluation (weights missing)")) : tr("经典评估", "Classical evaluation"));
-  set("clock", isTimed ? tr(`专业（每步 ${limitLabel}）`, `Pro (${limitLabel} per move)`) : "休闲（固定深度）");
+  set("clock", isTimed ? tr(`专业（每步 ${limitLabel}）`, `Pro (${limitLabel} per move)`) : tr("休闲（固定深度）", "Casual (fixed depth)"));
   set("difficulty", isTimed ? tr("自动深度", "Automatic depth") : (difficultyNames[params.difficulty] || params.difficulty || "—"));
   set("threads", params.threads != null ? params.threads + tr(" 线程", " threads") : "—");
   if (!res) { set("score", "—"); set("depth", "—"); set("nodes", "—"); set("ms", "—"); return; }

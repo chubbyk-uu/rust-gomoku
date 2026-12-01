@@ -236,6 +236,7 @@ test("the packaged page wires all tested UI helpers before app startup", () => {
   for (const limit of ["500", "1000", "2500", "5000"]) {
     assert.match(page, new RegExp(`data-value="${limit}"`));
   }
+  assert.match(appScript, /tr\("休闲（固定深度）", "Casual \(fixed depth\)"\)/);
   assert.match(page, /id="ui-language"/);
   assert.match(page, /src="ui_language\.js"[\s\S]+src="ui_logic\.js"[\s\S]+src="app\.js"/);
 });

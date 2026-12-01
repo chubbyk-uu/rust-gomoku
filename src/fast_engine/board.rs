@@ -1225,12 +1225,26 @@ impl FastBoard {
         0
     }
 
-    /// Synchronize a `FastBoard` from a legacy `crate::board::Board` move history.
+    /// Synchronize a `FastBoard` from a legacy `crate::board::Board` move history
+    /// (falling back to scanning `grid_rows()` when populated without history).
     pub fn from_legacy_board(board: &crate::board::Board, rule: RuleSet, range: CandRange) -> Self {
         let mut fb = Self::new(rule, range);
-        for rec in board.move_history() {
-            fb.set_replay_side(rec.side);
-            fb.play(rec.move_ as usize);
+        let history = board.move_history();
+        if !history.is_empty() {
+            for rec in history {
+                fb.set_replay_side(rec.side);
+                fb.play(rec.move_ as usize);
+            }
+        } else {
+            let grid = board.grid_rows();
+            for (y, row) in grid.iter().enumerate() {
+                for (x, &cell) in row.iter().enumerate() {
+                    if cell != crate::constants::EMPTY {
+                        fb.set_replay_side(cell);
+                        fb.play(y * BOARD_SIZE + x);
+                    }
+                }
+            }
         }
         fb.set_replay_side(board.side_to_move());
         fb
@@ -1774,5 +1788,27 @@ mod tests {
             "play+undo bench ({iters} iters, Renju): FastBoard={ns_fast:.1} ns/op, Legacy={ns_legacy:.1} ns/op, speedup={:.2}x",
             ns_legacy / ns_fast
         );
+    }
+
+    #[test]
+    fn from_legacy_board_falls_back_to_grid_when_history_is_empty() {
+        let mut legacy = Board::new();
+        {
+            let grid = legacy.grid_rows_mut();
+            grid[7][7] = BLACK;
+            grid[7][8] = crate::constants::WHITE;
+            grid[6][7] = BLACK;
+        }
+        legacy.force_side_to_move(crate::constants::WHITE).unwrap();
+        assert!(legacy.move_history().is_empty());
+
+        let fb = FastBoard::from_legacy_board(&legacy, RuleSet::Renju, CandRange::Square3Line4);
+        assert_eq!(fb.move_count(), 3);
+        assert_eq!(fb.side_to_move(), FE_WHITE);
+        assert!(!fb.is_empty(7 * BOARD_SIZE + 7));
+        assert!(!fb.is_empty(7 * BOARD_SIZE + 8));
+        assert!(!fb.is_empty(6 * BOARD_SIZE + 7));
+        assert!(fb.is_empty(0));
+        fb.assert_invariants();
     }
 }

@@ -14,7 +14,7 @@
 
 桌面和 Android 均支持人机对弈和本地双人对弈。连珠模式下，棋盘会标出黑方禁手并拦截落子。
 
-背景音乐默认开启，可与落子音效独立开关，选择会保存在本机。桌面浏览器可能要等首次点击或按键后才开始播放。
+背景音乐默认开启，可与落子音效独立开关，选择会保存在本机。桌面浏览器可能要等首次点击或按键后才开始播放，且内置 Ogg Vorbis 音频需浏览器支持 Ogg 播放（如 Chrome、Edge、Firefox）。
 
 | 模式 | 搜索与选项 |
 |---|---|
@@ -80,4 +80,4 @@ printf 'START 15\nINFO rule 4\nINFO timeout_turn 1000\nBEGIN\nEND\n' | \
 
 ## 许可证
 
-项目采用 [GPL-3.0-or-later](LICENSE)。网络权重是独立资源，许可见对应发布来源。
+项目采用 [GPL-3.0-or-later](LICENSE)。网络权重是独立资源，许可见对应发布来源。第三方署名与许可（含内置背景音乐 *"Warm Memories"*，作者 Serjo De Lua / Keys of Moon Music）见 [THIRD-PARTY.txt](android/app/src/main/legal/THIRD-PARTY.txt)。

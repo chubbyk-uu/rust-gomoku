@@ -744,11 +744,16 @@ mod tests {
             "registerBrowserTab",
             "/browser/open",
             "/browser/close",
+            ".settings button[aria-pressed=\"true\"]",
             "NNUE 局势估计",
             "NNUE (Mix9svq · FastEngine)",
         ] {
             assert!(INDEX_HTML.contains(marker), "missing marker: {marker}");
         }
+        assert!(
+            !INDEX_HTML.contains("if (!event.persisted) navigator.sendBeacon('/browser/close"),
+            "pagehide should close tabs symmetrically even when entering BFCache"
+        );
     }
 }
 
@@ -919,6 +924,9 @@ const INDEX_HTML: &str = r#"<!doctype html>
     }
     button.primary { background: linear-gradient(180deg, #ead2a2, #c99b5a); }
     button.secondary { background: linear-gradient(180deg, #e7ddc8, #c9b188); }
+    .settings button[aria-pressed="true"] {
+      background: linear-gradient(180deg, #ead2a2, #c99b5a);
+    }
     button.active {
       background: linear-gradient(180deg, #5c8c73, #27664f);
       color: #fff8e8;
@@ -1279,8 +1287,8 @@ const INDEX_HTML: &str = r#"<!doctype html>
     function registerBrowserTab() {
       fetch('/browser/open?tab=' + browserTab, { method: 'POST', keepalive: true }).catch(() => {});
     }
-    window.addEventListener('pagehide', event => {
-      if (!event.persisted) navigator.sendBeacon('/browser/close?tab=' + browserTab);
+    window.addEventListener('pagehide', () => {
+      navigator.sendBeacon('/browser/close?tab=' + browserTab);
     });
     window.addEventListener('pageshow', event => {
       if (event.persisted) registerBrowserTab();

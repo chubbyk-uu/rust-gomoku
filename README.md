@@ -16,7 +16,7 @@ The desktop and Android interfaces support engine play and local two-player game
 
 The interface follows the system language by default, using Simplified Chinese for Chinese locales and English for other locales. Choose **Language** in the desktop settings or under **More** on Android to override it.
 
-Background music is on by default. The **Music** and **Move sounds** controls are independent and remember your choices. On desktop, audio may start with your first click or key press.
+Background music is on by default. The **Music** and **Move sounds** controls are independent and remember your choices. On desktop, audio may start with your first click or key press, and the bundled Ogg Vorbis track plays in browsers with Ogg support (such as Chrome, Edge, and Firefox).
 
 | Mode | What it uses |
 |---|---|
@@ -82,4 +82,4 @@ Start with the [testing guide](docs/testing.md) for match commands, rule fixture
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). Network weights are separate assets with their own licensing.
+[GPL-3.0-or-later](LICENSE). Network weights are separate assets with their own licensing. Third-party notices—including attribution for the bundled background track *"Warm Memories"* by Serjo De Lua (Keys of Moon Music)—are listed in [THIRD-PARTY.txt](android/app/src/main/legal/THIRD-PARTY.txt).
