@@ -59,6 +59,7 @@ pub struct GomocupProtocol {
     pub node_limit: Option<usize>,
     pub tt_bits: Option<u32>,
     pub fast_nnue: bool,
+    pub freestyle_book: Option<Arc<crate::freestyle_solver::WinningBook>>,
     pub ended: bool,
     pending_error: Option<PendingProtocolError>,
     searcher: Option<RootSearcher>,
@@ -89,6 +90,7 @@ impl GomocupProtocol {
             node_limit: None,
             tt_bits: None,
             fast_nnue: true,
+            freestyle_book: None,
             ended: false,
             pending_error: None,
             searcher: None,
@@ -827,6 +829,9 @@ impl GomocupProtocol {
         if self.board.winner() != 0 {
             return vec!["ERROR Board is terminal.".to_string()];
         }
+        if let Some(responses) = self.try_search_move_freestyle_book(cmd_start) {
+            return responses;
+        }
         if self.fast_nnue && self.config.runtime.use_nnue {
             if let Some(responses) = self.try_search_move_fast_nnue(cmd_start) {
                 return responses;
@@ -1008,6 +1013,38 @@ impl GomocupProtocol {
             return ((bytes / 1024) as usize).clamp(1, 512 * 1024);
         }
         self.max_memory_fast_tt_kb.unwrap_or(32 * 1024)
+    }
+
+    fn try_search_move_freestyle_book(
+        &mut self,
+        cmd_start: std::time::Instant,
+    ) -> Option<Vec<String>> {
+        if self.config.rule_set != RuleSet::Freestyle || self.board.side_to_move() != BLACK {
+            return None;
+        }
+        let book = self.freestyle_book.as_ref()?.clone();
+        let mut fb = crate::fast_engine::board::FastBoard::new(
+            RuleSet::Freestyle,
+            crate::fast_engine::board::CandRange::Square3Line4,
+        );
+        for rec in self.board.move_history() {
+            let pos = rec.move_ as usize;
+            if pos >= BOARD_AREA || !fb.is_empty(pos) {
+                return None;
+            }
+            fb.play(pos);
+        }
+        if fb.side_to_move() != crate::fast_engine::pattern::FE_BLACK {
+            return None;
+        }
+        let mut vct = crate::freestyle_solver::vct::VctSolver::new(1 << 16);
+        let pos = book.choose_winning_move(&mut fb, &mut vct, 0)?;
+        let (x, y) = self.commit_searched_move(pos as Move)?;
+        let elapsed_ms = cmd_start.elapsed().as_secs_f64() * 1000.0;
+        Some(vec![
+            format!("MESSAGE freestyle_black_win elapsed_ms={elapsed_ms:.2}"),
+            format!("{x},{y}"),
+        ])
     }
 
     fn try_search_move_fast_nnue(&mut self, cmd_start: std::time::Instant) -> Option<Vec<String>> {

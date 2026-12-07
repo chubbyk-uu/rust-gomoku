@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use rust_gomoku::{
-    default_interactive_threads, load_default_config, nnue::resolve_default_nnue_dir,
+    default_interactive_threads,
+    freestyle_solver::{resolve_default_freestyle_book_path, WinningBook},
+    load_default_config,
+    nnue::resolve_default_nnue_dir,
     EngineSearchCompletion, GameController, GameMode, RuleSet, SearchClockMode, SearchDifficulty,
     Side, UiLanguage, BLACK, MAX_SEARCH_THREADS, WHITE,
 };
@@ -63,9 +66,26 @@ fn main() {
         config.root_search.wide = width;
         config.root_search.timed_max_wide = width;
     }
-    let state = Arc::new(Mutex::new(
-        GameController::new_with_clock(config, initial_clock).with_nnue_history(),
-    ));
+    let mut controller = GameController::new_with_clock(config, initial_clock).with_nnue_history();
+    if let Some(book_path) = resolve_default_freestyle_book_path(args.freestyle_book.as_deref()) {
+        match WinningBook::load_from_file(&book_path) {
+            Ok(book) => {
+                eprintln!(
+                    "gomoku gui Freestyle Black-win book: {} ({} entries)",
+                    book_path.display(),
+                    book.len()
+                );
+                controller = controller.with_freestyle_book(Arc::new(book));
+            }
+            Err(err) => {
+                eprintln!(
+                    "warning: failed to load Freestyle Black-win book {}: {err}",
+                    book_path.display()
+                );
+            }
+        }
+    }
+    let state = Arc::new(Mutex::new(controller));
     let browser_activity = Arc::new(Mutex::new(BrowserActivity::default()));
     start_browser_watchdog(Arc::clone(&browser_activity));
     let system_language = system_ui_language();
@@ -159,6 +179,7 @@ struct GuiArgs {
     width: Option<i32>,
     threads: Option<usize>,
     nnue_dir: Option<String>,
+    freestyle_book: Option<String>,
     no_nnue: bool,
     open_browser: bool,
 }
@@ -170,6 +191,7 @@ fn parse_args() -> GuiArgs {
         width: None,
         threads: None,
         nnue_dir: None,
+        freestyle_book: None,
         no_nnue: false,
         open_browser: true,
     };
@@ -199,6 +221,11 @@ fn parse_args() -> GuiArgs {
             "--nnue-dir" => {
                 if let Some(value) = args.next() {
                     result.nnue_dir = Some(value);
+                }
+            }
+            "--freestyle-book" => {
+                if let Some(value) = args.next() {
+                    result.freestyle_book = Some(value);
                 }
             }
             "--no-nnue" => {
@@ -434,11 +461,11 @@ fn handle_client(
             let clock_mode = query_param(query, "clock")
                 .and_then(|value| value.parse::<SearchClockMode>().ok())
                 .unwrap_or_default();
-            {
+            let should_start_engine = {
                 let mut game = state.lock().expect("state lock");
-                game.new_game_with_clock(side, rule, mode, clock_mode);
-            }
-            if mode == GameMode::VsEngine && side == WHITE {
+                game.new_game_with_clock(side, rule, mode, clock_mode) && game.needs_engine_move()
+            };
+            if should_start_engine {
                 maybe_start_engine(Arc::clone(&state));
             }
             json_response(&state.lock().expect("state lock").snapshot_in(language))
@@ -850,7 +877,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
     }
     .rule-switch, .mode-switch {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
       gap: 8px;
     }
     .settings {
@@ -1057,6 +1084,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
             <button class="primary" onclick="newGame('black')" data-en="Play Black">执黑</button>
             <button class="primary" onclick="newGame('white')" data-en="Play White">执白</button>
           </div>
+          <button id="start-black-win" class="primary" onclick="newGame('white')" hidden data-en="Challenge AI Black-Win (Player White)">挑战 AI 必胜（玩家执白）</button>
           <button id="start-two-player" class="primary" onclick="startTwoPlayer()" hidden data-en="Start two-player game">开始双人对局</button>
         </div>
         <div class="actions">
@@ -1083,9 +1111,11 @@ const INDEX_HTML: &str = r#"<!doctype html>
             <span class="setting-label" data-en="Mode">模式</span>
             <div class="rule-switch">
               <button id="clock-untimed" class="secondary" onclick="selectClock('untimed')" data-en="Casual">休闲</button>
-              <button id="clock-timed" class="secondary" onclick="selectClock('timed')" data-en="Pro · NNUE">专业 · NNUE</button>
+              <button id="clock-timed" class="secondary" onclick="selectClock('timed')" data-en="Pro">专业</button>
+              <button id="clock-black-win" class="secondary" onclick="selectClock('black_win')" hidden data-en="AI Wins">AI 必胜</button>
             </div>
           </div>
+          <div id="blackwin-hint" class="hint" hidden data-en="AI plays Black first (mathematically proven Freestyle win); you play White.">无禁手下 AI 执黑先手必胜（数学证明 100% 必胜），你执白应战。</div>
           <label class="setting-row" id="row-difficulty" for="difficulty-select" hidden>
             <span class="setting-label" data-en="Casual difficulty">休闲难度</span>
             <select id="difficulty-select" onchange="setDifficulty(this.value)">
@@ -1300,18 +1330,29 @@ const INDEX_HTML: &str = r#"<!doctype html>
     function setTimeLimit(ms) { api('/time_limit?ms=' + ms).catch(showError); }
     function setMultithread(enabled) { api('/threads?enabled=' + (enabled ? '1' : '0')).catch(showError); }
     function syncEmptyBoardSettings() {
-      if (state && state.move_count === 0 && !state.engine_thinking) {
+      if (state && state.move_count === 0 && !state.engine_thinking && selectedClock !== 'black_win') {
         api('/new?side=black&rule=' + selectedRule + '&mode=' + selectedMode + '&clock=' + selectedClock).catch(showError);
       }
     }
     function selectRule(rule) {
+      if (selectedMode !== 'two_player' && selectedClock === 'black_win' && rule !== 'freestyle') {
+        return;
+      }
       selectedRule = rule;
       renderRuleButtons();
       renderPendingNotice();
       syncEmptyBoardSettings();
     }
     function selectClock(clock) {
+      if (clock === 'black_win' && !state?.params?.freestyle_book_available) {
+        return;
+      }
       selectedClock = clock;
+      if (clock === 'black_win') {
+        selectedMode = 'vs_engine';
+        selectedRule = 'freestyle';
+      }
+      renderRuleButtons();
       renderClockButtons();
       renderModeButtons();
       renderPendingNotice();
@@ -1319,13 +1360,15 @@ const INDEX_HTML: &str = r#"<!doctype html>
     }
     function selectMode(mode) {
       selectedMode = mode;
+      renderRuleButtons();
+      renderClockButtons();
       renderModeButtons();
       renderPendingNotice();
       syncEmptyBoardSettings();
     }
     function renderPendingNotice() {
       const notice = document.getElementById('pending-notice');
-      if (!notice || !state || !state.params || state.move_count === 0) {
+      if (!notice || !state || !state.params) {
         if (notice) notice.hidden = true;
         return;
       }
@@ -1333,6 +1376,15 @@ const INDEX_HTML: &str = r#"<!doctype html>
       const modeDiff = selectedMode !== p.mode;
       const ruleDiff = selectedRule !== p.rule;
       const clockDiff = selectedMode !== 'two_player' && p.mode !== 'two_player' && selectedClock !== p.clock_mode;
+      if (state.move_count === 0) {
+        if (selectedMode !== 'two_player' && selectedClock === 'black_win') {
+          notice.textContent = tr('AI 必胜模式：无禁手下 AI 执黑先手必胜（玩家执白），点击上方「挑战 AI 必胜（玩家执白）」开始。', 'AI Black-Win: Freestyle where AI plays Black first (proven win). Click "Challenge AI Black-Win (Player White)" to start.');
+          notice.hidden = false;
+        } else {
+          notice.hidden = true;
+        }
+        return;
+      }
       if (!modeDiff && !ruleDiff && !clockDiff) {
         notice.hidden = true;
         return;
@@ -1342,26 +1394,34 @@ const INDEX_HTML: &str = r#"<!doctype html>
         p.rule === 'renju' ? tr('有禁手', 'Renju') : tr('无禁手', 'Freestyle'),
       ];
       if (p.mode !== 'two_player') {
-        curParts.push(p.clock_mode === 'timed' ? tr('专业', 'Pro') : tr('休闲', 'Casual'));
+        curParts.push(
+          p.clock_mode === 'black_win' ? tr('AI 必胜', 'AI Black-Win')
+            : p.clock_mode === 'timed' ? tr('专业', 'Pro')
+            : tr('休闲', 'Casual')
+        );
       }
-      notice.textContent = tr(`当前对局仍为「${curParts.join(' / ')}」，点击下方开局按钮后才会切换为新设置。`, `Current game: ${curParts.join(' / ')}. Start a new game to apply the changes.`);
+      notice.textContent = tr(`当前对局仍为「${curParts.join(' / ')}」，点击上方开局按钮后才会切换为新设置。`, `Current game: ${curParts.join(' / ')}. Start a new game to apply the changes.`);
       notice.hidden = false;
     }
     function renderModeButtons() {
       const twoPlayer = selectedMode === 'two_player';
+      const blackWin = !twoPlayer && selectedClock === 'black_win';
       const engineButton = document.getElementById('mode-engine');
       const twoButton = document.getElementById('mode-two');
       if (engineButton && twoButton) {
         engineButton.className = 'secondary' + (twoPlayer ? '' : ' active');
         twoButton.className = 'secondary' + (twoPlayer ? ' active' : '');
       }
-      document.getElementById('start-vs-engine').hidden = twoPlayer;
+      document.getElementById('start-vs-engine').hidden = twoPlayer || blackWin;
+      document.getElementById('start-black-win').hidden = !blackWin;
       document.getElementById('start-two-player').hidden = !twoPlayer;
-      // Engine-only settings are meaningless in two-player mode.
+      // Engine-only settings are meaningless in two-player or solved black-win mode.
       document.getElementById('row-clock-mode').hidden = twoPlayer;
-      document.getElementById('row-difficulty').hidden = twoPlayer || selectedClock === 'timed';
+      const bwHint = document.getElementById('blackwin-hint');
+      if (bwHint) bwHint.hidden = !blackWin;
+      document.getElementById('row-difficulty').hidden = twoPlayer || selectedClock !== 'untimed';
       document.getElementById('row-time-limit').hidden = twoPlayer || selectedClock !== 'timed';
-      document.getElementById('row-multithread').hidden = twoPlayer;
+      document.getElementById('row-multithread').hidden = twoPlayer || blackWin;
     }
     function restartSameSide() {
       if (state && state.params) {
@@ -1650,21 +1710,27 @@ const INDEX_HTML: &str = r#"<!doctype html>
       renderNnueEstimate();
       if (twoPlayer) return;
 
-      const usingFastNnue = r ? !!r.used_nnue : (p.clock_mode === 'timed' && p.use_nnue && p.nnue_available);
+      const isBlackWin = p.clock_mode === 'black_win';
+      const usingFastNnue = !isBlackWin && (r ? !!r.used_nnue : (p.clock_mode === 'timed' && p.use_nnue && p.nnue_available));
       let evaluator = tr('经典评估', 'Classical evaluation');
-      if (r?.used_nnue) evaluator = 'NNUE (Mix9svq · FastEngine)';
+      if (isBlackWin) evaluator = tr('无禁手必胜库 + VCF/VCT（AI 执黑先手必胜）', 'Freestyle Winning Book + VCF/VCT (AI plays Black first, proven win)');
+      else if (r?.used_nnue) evaluator = 'NNUE (Mix9svq · FastEngine)';
       else if (p.clock_mode === 'timed') {
         if (!p.nnue_available) evaluator += tr('（未找到 NNUE 权重）', ' (NNUE weights missing)');
         else evaluator = r ? tr('经典评估（NNUE 加载失败）', 'Classical evaluation (NNUE load failed)') : 'NNUE (Mix9svq · FastEngine)';
       }
-      const config = p.clock_mode === 'timed' ? `${p.time_limit_ms} ms` : tr(`深度 ${p.depth}`, `Depth ${p.depth}`);
+      const config = isBlackWin
+        ? tr('必胜查表 + 实时 VCF/VCT', 'Winning Book + Real-time VCF/VCT')
+        : p.clock_mode === 'timed' ? `${p.time_limit_ms} ms` : tr(`深度 ${p.depth}`, `Depth ${p.depth}`);
       const searchRows = [
         [tr('评估器', 'Evaluator'), evaluator],
-        [tr('搜索配置', 'Search settings'), usingFastNnue
+        [tr('搜索配置', 'Search settings'), isBlackWin
+          ? config
+          : usingFastNnue
           ? tr(`${config} · ${p.threads} 线程 · 32 MiB TT`, `${config} · ${p.threads} threads · 32 MiB TT`)
           : tr(`${config} · 宽度 ${p.width} · ${p.threads} 线程`, `${config} · Width ${p.width} · ${p.threads} threads`)],
       ];
-      if (!usingFastNnue) {
+      if (!usingFastNnue && !isBlackWin) {
         searchRows.push([tr('战术配置', 'Tactical settings'), [p.compute_vcf ? `VCF ${p.root_vcf_depth}` : tr('VCF 关闭', 'VCF off'),
           p.compute_vct ? `VCT ${p.root_vct_depth}` : tr('VCT 关闭', 'VCT off')].join(' · ')]);
       }
@@ -1692,16 +1758,30 @@ const INDEX_HTML: &str = r#"<!doctype html>
       const freestyleButton = document.getElementById('rule-freestyle');
       const renjuButton = document.getElementById('rule-renju');
       if (!freestyleButton || !renjuButton) return;
+      const blackWinLocked = selectedMode !== 'two_player' && selectedClock === 'black_win';
+      if (blackWinLocked && selectedRule !== 'freestyle') {
+        selectedRule = 'freestyle';
+      }
       freestyleButton.className = 'secondary' + (selectedRule === 'freestyle' ? ' active' : '');
       renjuButton.className = 'secondary' + (selectedRule === 'renju' ? ' active' : '');
       const disabled = !!(state && state.engine_thinking);
       freestyleButton.disabled = disabled;
-      renjuButton.disabled = disabled;
+      renjuButton.disabled = disabled || blackWinLocked;
     }
     function renderClockButtons() {
       const untimedButton = document.getElementById('clock-untimed');
       const timedButton = document.getElementById('clock-timed');
+      const blackWinButton = document.getElementById('clock-black-win');
       if (!untimedButton || !timedButton) return;
+      const hasBook = !!state?.params?.freestyle_book_available;
+      if (blackWinButton) {
+        blackWinButton.hidden = !hasBook;
+        blackWinButton.className = 'secondary' + (selectedClock === 'black_win' ? ' active' : '');
+        blackWinButton.disabled = !!(state && state.engine_thinking) || !hasBook;
+      }
+      if (!hasBook && selectedClock === 'black_win') {
+        selectedClock = 'timed';
+      }
       untimedButton.className = 'secondary' + (selectedClock === 'untimed' ? ' active' : '');
       timedButton.className = 'secondary' + (selectedClock === 'timed' ? ' active' : '');
       const disabled = !!(state && state.engine_thinking);

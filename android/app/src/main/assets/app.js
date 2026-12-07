@@ -265,18 +265,27 @@ function render(state) {
   const sideChip = document.getElementById("meta-side");
   sideChip.textContent = twoPlayer ? tr("双人对弈", "Two Players") : (state.human_side === WHITE ? tr("你执白", "White (you)") : tr("你执黑", "Black (you)"));
   const isTimed = state.params.clock_mode === "timed";
+  const isBlackWin = state.params.clock_mode === "black_win";
+  const hasBook = Boolean(state.params.freestyle_book_available);
   const timeLimitMs = state.params.time_limit_ms || 1000;
   const difficultyChip = document.getElementById("meta-difficulty");
   difficultyChip.hidden = twoPlayer;
-  difficultyChip.textContent = isTimed
+  difficultyChip.textContent = isBlackWin
+    ? tr("AI 必胜", "AI Black-Win")
+    : isTimed
     ? tr(`专业 ${formatTimeLimit(timeLimitMs)}`, `Pro ${formatTimeLimit(timeLimitMs)}`)
     : tr(`休闲·${difficultyNames[state.params.difficulty] || state.params.difficulty}`, `Casual · ${difficultyNames[state.params.difficulty] || state.params.difficulty}`);
   document.getElementById("meta-moves").textContent = tr(`第 ${state.move_count} 手`, `Move ${state.move_count}`);
+  const blackWinBtn = document.getElementById("opt-clockmode-blackwin");
+  if (blackWinBtn) {
+    blackWinBtn.hidden = !hasBook;
+    blackWinBtn.disabled = !hasBook;
+  }
   setSegmentValue("opt-gamemode", state.params.mode);
-  setSegmentValue("opt-clockmode", isTimed ? "timed" : "untimed");
-  syncNewGameMode();
+  setSegmentValue("opt-clockmode", isBlackWin && hasBook ? "black_win" : (isTimed ? "timed" : "untimed"));
   setSegmentValue("opt-side", state.human_side === WHITE ? "white" : "black");
   setSegmentValue("opt-rule", state.params.rule);
+  syncNewGameMode();
   if (state.params.difficulty !== "custom") {
     setSegmentValue("opt-difficulty", state.params.difficulty);
   }
@@ -284,7 +293,7 @@ function render(state) {
   const moreDiffRow = document.getElementById("more-difficulty-row");
   const moreDiff = document.getElementById("more-difficulty");
   if (moreDiffRow && moreDiff) {
-    moreDiffRow.hidden = twoPlayer || isTimed;
+    moreDiffRow.hidden = twoPlayer || isTimed || isBlackWin;
     if (state.params.difficulty !== "custom") moreDiff.value = state.params.difficulty;
   }
   const moreTimeRow = document.getElementById("more-timelimit-row");
@@ -297,7 +306,7 @@ function render(state) {
   const mtInput = document.getElementById("opt-multithread");
   const mtLabel = document.getElementById("multithread-label");
   if (mtRow && mtInput && mtLabel) {
-    mtRow.hidden = twoPlayer;
+    mtRow.hidden = twoPlayer || isBlackWin;
     const threads = state.params.threads || 1;
     mtInput.checked = threads > 1;
     mtLabel.textContent = threads > 1 ? tr(`多线程搜索（${threads} 线程）`, `Multithreading (${threads} threads)`) : tr("多线程搜索（单线程）", "Multithreading (off)");
@@ -400,11 +409,24 @@ function fillAdvanced(res, params) {
     if (el) el.textContent = val;
   };
   const isTimed = params.clock_mode === "timed";
+  const isBlackWin = params.clock_mode === "black_win";
   const limitLabel = formatTimeLimit(params.time_limit_ms || 1000);
   const usedNnue = res ? Boolean(res.used_nnue) : Boolean(params.use_nnue);
-  set("eval", isTimed ? (usedNnue ? "NNUE (Mix9svq · FastEngine)" : tr("经典评估（未找到权重）", "Classical evaluation (weights missing)")) : tr("经典评估", "Classical evaluation"));
-  set("clock", isTimed ? tr(`专业（每步 ${limitLabel}）`, `Pro (${limitLabel} per move)`) : tr("休闲（固定深度）", "Casual (fixed depth)"));
-  set("difficulty", isTimed ? tr("自动深度", "Automatic depth") : (difficultyNames[params.difficulty] || params.difficulty || "—"));
+  set("eval", isBlackWin
+    ? tr("无禁手必胜库 + VCF/VCT", "Freestyle Winning Book + VCF/VCT")
+    : isTimed
+    ? (usedNnue ? "NNUE (Mix9svq · FastEngine)" : tr("经典评估（未找到权重）", "Classical evaluation (weights missing)"))
+    : tr("经典评估", "Classical evaluation"));
+  set("clock", isBlackWin
+    ? tr("AI 必胜（AI 执黑先手必胜）", "AI Black-Win (AI plays Black first)")
+    : isTimed
+    ? tr(`专业（每步 ${limitLabel}）`, `Pro (${limitLabel} per move)`)
+    : tr("休闲（固定深度）", "Casual (fixed depth)"));
+  set("difficulty", isBlackWin
+    ? tr("AI 执黑先手必胜", "Proven AI Black Win")
+    : isTimed
+    ? tr("自动深度", "Automatic depth")
+    : (difficultyNames[params.difficulty] || params.difficulty || "—"));
   set("threads", params.threads != null ? params.threads + tr(" 线程", " threads") : "—");
   if (!res) { set("score", "—"); set("depth", "—"); set("nodes", "—"); set("ms", "—"); return; }
   set("score", res.score);
@@ -600,24 +622,37 @@ function bindSegmented(groupId) {
   const group = document.getElementById(groupId);
   group.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     for (const b of group.querySelectorAll("button")) {
       b.setAttribute("aria-pressed", String(b === btn));
     }
   });
 }
 
-// Engine-only new-game rows (执棋 / 模式 / 难度 / 限时) are irrelevant in two-player mode.
+// Engine-only new-game rows (执棋 / 模式 / 难度 / 限时) are irrelevant in two-player mode,
+// and Black-Win mode locks Freestyle + AI plays Black (human plays White).
 function syncNewGameMode() {
   const twoPlayer = segValue("opt-gamemode") === "two_player";
-  const timed = segValue("opt-clockmode") === "timed";
+  const clockMode = segValue("opt-clockmode");
+  const timed = clockMode === "timed";
+  const blackWin = !twoPlayer && clockMode === "black_win";
   for (const row of document.querySelectorAll("[data-engine-only]")) {
     row.hidden = twoPlayer;
   }
+  const blackSideBtn = document.querySelector('#opt-side button[data-value="black"]');
+  const renjuRuleBtn = document.querySelector('#opt-rule button[data-value="renju"]');
+  if (blackWin) {
+    setSegmentValue("opt-side", "white");
+    setSegmentValue("opt-rule", "freestyle");
+  }
+  if (blackSideBtn) blackSideBtn.disabled = blackWin;
+  if (renjuRuleBtn) renjuRuleBtn.disabled = blackWin;
   const diffRow = document.getElementById("newgame-difficulty-row");
   const timeRow = document.getElementById("newgame-timelimit-row");
-  if (diffRow) diffRow.hidden = twoPlayer || timed;
+  const blackWinHint = document.getElementById("newgame-blackwin-hint");
+  if (diffRow) diffRow.hidden = twoPlayer || timed || blackWin;
   if (timeRow) timeRow.hidden = twoPlayer || !timed;
+  if (blackWinHint) blackWinHint.hidden = !blackWin;
 }
 
 /* ===================================================================== *
@@ -688,8 +723,8 @@ function bindEvents() {
     closeSheet("newgame");
     guarded(async () => {
       ghost = null;
-      // Engine settings only matter when the engine plays.
-      if (mode !== "two_player") {
+      // Engine settings only matter when the engine plays Casual or Pro.
+      if (mode !== "two_player" && clock_mode !== "black_win") {
         if (clock_mode === "timed") {
           await nativeRequest({ op: "set_time_limit", time_limit_ms });
         } else {

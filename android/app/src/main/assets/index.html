@@ -75,7 +75,8 @@
         <label data-en="Mode">模式</label>
         <div class="segmented compact" id="opt-clockmode">
           <button data-value="untimed" aria-pressed="false" data-en="Casual">休闲</button>
-          <button data-value="timed" aria-pressed="true" data-en="Pro · NNUE">专业 · NNUE</button>
+          <button data-value="timed" aria-pressed="true" data-en="Pro">专业</button>
+          <button id="opt-clockmode-blackwin" data-value="black_win" aria-pressed="false" hidden data-en="AI Wins">AI 必胜</button>
         </div>
       </div>
       <div class="option-row" id="newgame-difficulty-row" data-engine-only hidden>
@@ -97,6 +98,7 @@
         </div>
       </div>
     </div>
+    <p id="newgame-blackwin-hint" class="option-hint" hidden data-en="AI plays Black first (mathematically proven Freestyle win); you play White.">无禁手下 AI 执黑先手必胜（数学证明 100% 必胜），你执白应战。</p>
     <div class="sheet-actions">
       <button class="primary" id="btn-start" data-en="Start">开始</button>
     </div>

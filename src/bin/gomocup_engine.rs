@@ -39,6 +39,20 @@ fn main() {
     let mut protocol = GomocupProtocol::new(Some(config), search_limits);
     protocol.tt_bits = args.tt_bits;
     protocol.fast_nnue = args.fast_nnue;
+    if let Some(book_path) = args.freestyle_book.or_else(|| {
+        std::env::var("RUST_GOMOKU_FREESTYLE_BOOK")
+            .ok()
+            .filter(|s| !s.is_empty())
+    }) {
+        let book = rust_gomoku::freestyle_solver::WinningBook::load_from_file(
+            std::path::Path::new(&book_path),
+        )
+        .unwrap_or_else(|e| {
+            eprintln!("failed to load --freestyle-book {book_path}: {e}");
+            std::process::exit(2);
+        });
+        protocol.freestyle_book = Some(std::sync::Arc::new(book));
+    }
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -65,6 +79,7 @@ struct CliArgs {
     threads: Option<usize>,
     nnue_dir: Option<String>,
     fast_nnue: bool,
+    freestyle_book: Option<String>,
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -75,6 +90,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut threads = None;
     let mut nnue_dir = None;
     let mut fast_nnue = true;
+    let mut freestyle_book = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -128,6 +144,12 @@ fn parse_args() -> Result<CliArgs, String> {
                 };
                 nnue_dir = Some(value);
             }
+            "--freestyle-book" => {
+                let Some(value) = args.next() else {
+                    return Err("--freestyle-book requires a book file path".to_string());
+                };
+                freestyle_book = Some(value);
+            }
             "--fast-nnue" => {
                 fast_nnue = true;
             }
@@ -151,5 +173,6 @@ fn parse_args() -> Result<CliArgs, String> {
         threads,
         nnue_dir,
         fast_nnue,
+        freestyle_book,
     })
 }

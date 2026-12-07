@@ -294,6 +294,7 @@ button:disabled { opacity: 0.45; }
 /* segmented option group */
 .segmented { display: flex; gap: 8px; }
 .segmented button { flex: 1; }
+.segmented button:disabled { opacity: 0.42; pointer-events: none; }
 .segmented button[aria-pressed="true"] {
   background: var(--accent);
   color: #fff;
@@ -305,6 +306,12 @@ button:disabled { opacity: 0.45; }
   background: var(--card);
   border: 1px solid var(--hairline);
   border-radius: 8px;
+}
+.option-hint {
+  margin: 10px 4px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--accent);
 }
 .option-row {
   min-height: 62px;

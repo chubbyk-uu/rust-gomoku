@@ -54,7 +54,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val app = getApplication<Application>()
             val assets = app.assets
             val assetEntries = assets.list(NNUE_ASSET_DIR)
-                ?.filter { it.endsWith(".bin.lz4") || it == "model210901.bin" }
+                ?.filter {
+                    it.endsWith(".bin.lz4") || it == "model210901.bin" || it.endsWith(".book")
+                }
                 .orEmpty()
             if (assetEntries.isEmpty()) {
                 return null

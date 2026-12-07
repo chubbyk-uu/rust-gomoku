@@ -8,9 +8,9 @@
 
 | 平台 | 如何开始 |
 |---|---|
-| Windows x64 | 解压发布 ZIP，运行 `gomoku_gui.exe`，浏览器会打开棋盘。使用专业模式时，把随附的 `nnue/` 目录留在程序旁边。 |
-| Android ARM64 | 从发布页下载并安装签名 APK，已包含两种规则的权重。发布页也提供用于分发的 AAB。 |
-| Linux 或 Gomocup | 从源码构建后运行桌面界面，或按下文启动 `gomocup_engine`。 |
+| Windows x64 | 解压发布 ZIP，运行 `gomoku_gui.exe`，浏览器会打开棋盘。将随附的 `nnue/` 目录和 `freestyle_black_win.book` 留在程序旁边，即可使用专业模式与 AI 必胜模式。 |
+| Android ARM64 | 从发布页下载并安装签名 APK，已内置两种规则的 NNUE 权重及无禁手黑先必胜库。发布页也提供用于分发的 AAB。 |
+| Linux 或 Gomocup | 从源码构建后运行桌面界面，或按下文启动 `gomocup_engine`。压缩版必胜库已内置于 `data/freestyle_black_win.book`。 |
 
 桌面和 Android 均支持人机对弈和本地双人对弈。连珠模式下，棋盘会标出黑方禁手并拦截落子。
 
@@ -20,6 +20,7 @@
 |---|---|
 | **专业** | 原生 `Mix9svq` NNUE，默认**单手 1 秒**，可选 0.5、2.5 或 5 秒。支持多线程切换和局势胜率估计曲线。 |
 | **休闲** | 使用经典固定深度搜索，分入门、普通、高级和大师四档。无需 NNUE 权重。 |
+| **AI 必胜** | 经过独立全盘数学证明的 **15×15 无禁手 AI 执黑先手必胜模式**（锁定无禁手、AI 执黑先手、你执白应战）。基于随附的 `8.68 MB` 紧凑必胜库 + 实时 VCF/VCT（平均约 1 ms/手），从空盘穷举校验 2.03 亿条白棋分支零漏洞（对阵 4 线程 Rapfi Mix9svq 执白 12 战 12 胜）。 |
 
 ## 界面截图
 
@@ -27,11 +28,15 @@
 
 ![桌面连珠人机对局，右侧显示搜索耗时和 NNUE 胜率曲线](docs/screenshots/desktop-gui.png)
 
-**Android · 对局和新局设置。** 这是发布包中 Android 界面的浏览器预览，连接开发机上的 Rust JNI 桥接运行。
+**桌面 · 无禁手 AI 必胜模式（AI 执黑先手必胜）。** 自动锁定无禁手并由 AI 执黑先行天元 `H8`，毫秒级必胜应手。
+
+![桌面无禁手 AI 必胜模式，右侧说明 AI 执黑先手必胜](docs/screenshots/desktop-blackwin.png)
+
+**Android · 对局和新局设置。** 这是发布包中 Android 界面的浏览器预览，连接开发机上的 Rust JNI 桥接运行，包含新增的**AI 必胜**模式（明确提示 AI 执黑先手必胜）。
 
 <p>
   <img src="docs/screenshots/android-portrait.png" alt="Android 竖屏连珠棋盘和胜率曲线预览" width="280">
-  <img src="docs/screenshots/android-difficulty.png" alt="Android 新局设置中的专业模式和限时档位" width="280">
+  <img src="docs/screenshots/android-difficulty.png" alt="Android 新局设置中的休闲、专业与 AI 必胜模式" width="280">
 </p>
 
 [查看 Android 横屏布局](docs/screenshots/android-landscape.png)。
@@ -59,7 +64,7 @@ printf 'START 15\nINFO rule 4\nINFO timeout_turn 1000\nBEGIN\nEND\n' | \
   target/release/gomocup_engine --nnue-dir /path/to/weights --threads 4
 ```
 
-`INFO rule 4` 选择连珠，`INFO rule 0` 选择自由五子棋。Gomocup 未配置权重目录时使用经典搜索。局时、内存、固定深度和诊断参数见 [Gomocup 指南](docs/gomocup.md)，构建和签名见 [Android 指南](docs/android-app-design.md)。
+`INFO rule 4` 选择连珠，`INFO rule 0` 选择自由五子棋（传入 `--freestyle-book data/freestyle_black_win.book` 可启用无禁手黑先必胜库）。Gomocup 未配置权重目录时使用经典搜索。局时、内存、固定深度和诊断参数见 [Gomocup 指南](docs/gomocup.md)，构建和签名见 [Android 指南](docs/android-app-design.md)。
 
 ## 棋力评测
 

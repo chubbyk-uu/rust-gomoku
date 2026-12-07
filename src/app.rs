@@ -76,6 +76,9 @@ pub enum SearchClockMode {
     /// Pro per-move time cap for the AI (NNUE timed mode, unbounded up to `timed_max_depth`).
     #[default]
     Timed,
+    /// Mathematically proven 15x15 Freestyle Black-first-win mode (AI plays Black,
+    /// Freestyle rule locked, instant `WinningBook` + VCT).
+    SolvedBlackWin,
 }
 
 impl SearchClockMode {
@@ -83,6 +86,7 @@ impl SearchClockMode {
         match self {
             Self::Untimed => "untimed",
             Self::Timed => "timed",
+            Self::SolvedBlackWin => "black_win",
         }
     }
 }
@@ -94,6 +98,7 @@ impl std::str::FromStr for SearchClockMode {
         match raw.to_ascii_lowercase().as_str() {
             "untimed" | "fixed" | "casual" => Ok(Self::Untimed),
             "timed" | "pro" => Ok(Self::Timed),
+            "black_win" | "solved" | "unbeatable" => Ok(Self::SolvedBlackWin),
             _ => Err(format!("unknown clock mode: {raw}")),
         }
     }
@@ -218,6 +223,7 @@ pub struct GameController {
     generation: u64,
     search_tt: Option<TranspositionTable>,
     fast_searcher: Option<Arc<crate::fast_engine::FastSearcher>>,
+    freestyle_book: Option<Arc<crate::freestyle_solver::WinningBook>>,
     search_pool: Arc<Mutex<Option<SearchWorkerPool>>>,
 }
 
@@ -226,9 +232,11 @@ pub struct EngineSearchTask {
     board: Board,
     config: EngineConfig,
     limits: SearchLimits,
+    clock_mode: SearchClockMode,
     generation: u64,
     tt: Option<TranspositionTable>,
     fast_searcher: Option<Arc<crate::fast_engine::FastSearcher>>,
+    freestyle_book: Option<Arc<crate::freestyle_solver::WinningBook>>,
     worker_pool: Arc<Mutex<Option<SearchWorkerPool>>>,
     record_nnue_history: bool,
 }
@@ -394,6 +402,7 @@ pub struct GameParamsSnapshot {
     pub difficulty: &'static str,
     pub use_nnue: bool,
     pub nnue_available: bool,
+    pub freestyle_book_available: bool,
     pub depth: i32,
     pub width: usize,
     pub threads: usize,
@@ -437,8 +446,33 @@ impl GameController {
             generation: 0,
             search_tt: None,
             fast_searcher: None,
+            freestyle_book: None,
             search_pool: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Attach a loaded 15x15 Freestyle Black-first-win `WinningBook`.
+    pub fn with_freestyle_book(mut self, book: Arc<crate::freestyle_solver::WinningBook>) -> Self {
+        self.freestyle_book = Some(book);
+        self
+    }
+
+    pub fn set_freestyle_book(&mut self, book: Option<Arc<crate::freestyle_solver::WinningBook>>) {
+        if self.engine_thinking {
+            return;
+        }
+        self.freestyle_book = book;
+    }
+
+    pub fn has_freestyle_book(&self) -> bool {
+        self.freestyle_book.is_some()
+    }
+
+    pub fn needs_engine_move(&self) -> bool {
+        self.mode == GameMode::VsEngine
+            && !self.engine_thinking
+            && !self.board.is_terminal()
+            && self.board.side_to_move() != self.human_side
     }
 
     /// Record post-move NNUE estimates for frontends that display a game chart.
@@ -486,9 +520,9 @@ impl GameController {
 
     pub fn new_game_with_clock(
         &mut self,
-        human_side: Side,
-        rule: RuleSet,
-        mode: GameMode,
+        mut human_side: Side,
+        mut rule: RuleSet,
+        mut mode: GameMode,
         clock_mode: SearchClockMode,
     ) -> bool {
         if human_side != BLACK && human_side != WHITE {
@@ -497,6 +531,19 @@ impl GameController {
                 "Choose Black or White.",
             ));
             return false;
+        }
+        if clock_mode == SearchClockMode::SolvedBlackWin {
+            if self.freestyle_book.is_none() {
+                self.error = Some(UiText::new(
+                    "未加载无禁手必胜库，无法开启 AI 必胜模式。",
+                    "Freestyle Black-win book is not loaded; cannot start AI Black-Win mode.",
+                ));
+                return false;
+            }
+            // Enforce mathematical invariants atomically: Freestyle, VsEngine, AI plays Black.
+            rule = RuleSet::Freestyle;
+            mode = GameMode::VsEngine;
+            human_side = WHITE;
         }
         self.generation = self.generation.wrapping_add(1);
         self.board.reset();
@@ -530,11 +577,18 @@ impl GameController {
                         format_time_limit_label(self.time_limit_ms)
                     )
                 }
+                SearchClockMode::SolvedBlackWin => {
+                    language.pick(" / AI 必胜".to_string(), " / AI Black-Win".to_string())
+                }
             };
             match mode {
                 GameMode::TwoPlayer => language.pick(
                     format!("新局开始（双人 / {rule_name}）：黑方先行。"),
                     format!("New game (Two Players / {rule_name}). Black moves first."),
+                ),
+                GameMode::VsEngine if clock_mode == SearchClockMode::SolvedBlackWin => language.pick(
+                    format!("新局开始（{rule_name}{clock_label}）：AI 执黑先手必胜，你执白应战。"),
+                    format!("New game ({rule_name}{clock_label}). AI plays Black first (proven win); you play White."),
                 ),
                 GameMode::VsEngine if human_side == BLACK => language.pick(
                     format!("新局开始（{rule_name}{clock_label}）：你执黑，请落子。"),
@@ -858,9 +912,11 @@ impl GameController {
             board: self.board.clone(),
             config: self.effective_config(),
             limits: self.search_limits(),
+            clock_mode: self.clock_mode,
             generation: self.generation,
             tt: self.search_tt.clone(),
             fast_searcher: self.fast_searcher.clone(),
+            freestyle_book: self.freestyle_book.clone(),
             worker_pool: Arc::new(Mutex::new(taken_pool)),
             record_nnue_history: self.nnue_history.is_some(),
         })
@@ -1043,6 +1099,7 @@ impl GameController {
                     .unwrap_or("custom"),
                 use_nnue: nnue_active,
                 nnue_available,
+                freestyle_book_available: self.freestyle_book.is_some(),
                 depth: limits.max_depth,
                 width: limits.root_width,
                 threads: effective.runtime.threads,
@@ -1068,8 +1125,8 @@ impl GameController {
                 config.runtime.root_vct_depth = DEFAULT_ROOT_VCT_DEPTH;
                 config.runtime.use_nnue = self.nnue_available_for(config.rule_set);
             }
-            SearchClockMode::Untimed => {
-                // Casual fixed-depth presets always use the classical evaluator.
+            SearchClockMode::Untimed | SearchClockMode::SolvedBlackWin => {
+                // Casual fixed-depth presets and SolvedBlackWin do not run NNUE search.
                 config.runtime.use_nnue = false;
             }
         }
@@ -1099,7 +1156,9 @@ impl GameController {
 
     fn search_limits(&self) -> SearchLimits {
         match self.clock_mode {
-            SearchClockMode::Untimed => SearchLimits::fixed_from_config(&self.config),
+            SearchClockMode::Untimed | SearchClockMode::SolvedBlackWin => {
+                SearchLimits::fixed_from_config(&self.config)
+            }
             SearchClockMode::Timed => {
                 let effective = self.effective_config();
                 SearchLimits {
@@ -1151,7 +1210,8 @@ impl EngineSearchTask {
     /// Runs on a frontend worker, pacing successful Casual replies before the
     /// caller commits the move. The search result retains its measured search time.
     pub fn run_for_ui(self) -> EngineSearchCompletion {
-        if self.limits.time_limit_ms.is_some() {
+        if self.limits.time_limit_ms.is_some() || self.clock_mode == SearchClockMode::SolvedBlackWin
+        {
             return self.run();
         }
 
@@ -1167,6 +1227,66 @@ impl EngineSearchTask {
     }
 
     pub fn run(mut self) -> EngineSearchCompletion {
+        if self.clock_mode == SearchClockMode::SolvedBlackWin {
+            let start = Instant::now();
+            let Some(book) = self.freestyle_book.as_ref() else {
+                return EngineSearchCompletion::failed_localized(
+                    self.generation,
+                    "未加载无禁手必胜库。",
+                    "Freestyle Black-win book is not loaded.",
+                );
+            };
+            let mut fb = crate::fast_engine::FastBoard::new(
+                RuleSet::Freestyle,
+                crate::fast_engine::CandRange::Square3Line4,
+            );
+            for rec in self.board.move_history() {
+                let pos = rec.move_ as usize;
+                if pos >= crate::constants::BOARD_AREA || !fb.is_empty(pos) {
+                    return EngineSearchCompletion::failed_localized(
+                        self.generation,
+                        "棋盘状态异常，无法查询必胜库。",
+                        "Invalid board state for winning book lookup.",
+                    );
+                }
+                fb.play(pos);
+            }
+            if fb.side_to_move() != crate::fast_engine::pattern::FE_BLACK {
+                return EngineSearchCompletion::failed_localized(
+                    self.generation,
+                    "必胜挑战模式下仅支持 AI 执黑行棋。",
+                    "Black-win mode only supports AI playing Black.",
+                );
+            }
+            let mut vct = crate::freestyle_solver::vct::VctSolver::new(1 << 16);
+            let Some(pos) = book.choose_winning_move(&mut fb, &mut vct, 0) else {
+                return EngineSearchCompletion::failed_localized(
+                    self.generation,
+                    "必胜库未命中当前局面。",
+                    "Winning book missed the current position.",
+                );
+            };
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            return EngineSearchCompletion {
+                generation: self.generation,
+                outcome: EngineSearchOutcome::Completed {
+                    result: SearchResult {
+                        move_: pos as crate::types::Move,
+                        score: 30_000,
+                        depth: 0,
+                        nodes: 1,
+                    },
+                    trace: None,
+                    elapsed_ms,
+                    used_nnue: false,
+                    estimate: None,
+                    tt: None,
+                    fast_searcher: self.fast_searcher,
+                    worker_pool: None,
+                },
+            };
+        }
+
         let nnue = crate::search::alphabeta::load_nnue_for_config(&self.config);
         if let Some(mut evaluator) = nnue {
             let start = Instant::now();
@@ -2056,5 +2176,87 @@ mod tests {
         assert_eq!(hist[0].ply, 2);
         let sum = hist[0].black_win + hist[0].draw + hist[0].white_win;
         assert!((sum - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn solved_black_win_mode_enforces_invariants_and_undo() {
+        let config = load_default_config();
+        let mut controller = GameController::new(config);
+        assert!(!controller.snapshot().params.freestyle_book_available);
+
+        // Without a loaded book, starting SolvedBlackWin fails cleanly without mutating state.
+        assert!(!controller.new_game_with_clock(
+            WHITE,
+            RuleSet::Freestyle,
+            GameMode::VsEngine,
+            SearchClockMode::SolvedBlackWin,
+        ));
+        assert!(controller.snapshot().error.is_some());
+
+        // Attach a minimal book covering empty board -> H8 (7,7) and H8 + H9 -> I9 (8,8).
+        let mut book = crate::freestyle_solver::WinningBook::new(5);
+        book.insert_empty_board_center();
+        let mut fb = crate::fast_engine::FastBoard::new(
+            RuleSet::Freestyle,
+            crate::fast_engine::CandRange::Square3Line4,
+        );
+        fb.play(7 * BOARD_SIZE + 7);
+        fb.play(8 * BOARD_SIZE + 7); // H9 = (7,8)
+        let (ckey, csym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&fb);
+        book.insert_oriented(ckey, csym, 8 * BOARD_SIZE + 8); // I9 = (8,8)
+
+        controller.set_freestyle_book(Some(Arc::new(book)));
+        assert!(controller.snapshot().params.freestyle_book_available);
+
+        // Even if caller passes conflicting args (BLACK, Renju, TwoPlayer), controller normalizes!
+        assert!(controller.new_game_with_clock(
+            BLACK,
+            RuleSet::Renju,
+            GameMode::TwoPlayer,
+            SearchClockMode::SolvedBlackWin,
+        ));
+        let snap0 = controller.snapshot();
+        assert_eq!(snap0.human_side, WHITE);
+        assert_eq!(snap0.params.rule, "freestyle");
+        assert_eq!(snap0.params.mode, "vs_engine");
+        assert_eq!(snap0.params.clock_mode, "black_win");
+        assert!(controller.needs_engine_move());
+
+        // AI plays H8 instantly.
+        let t1 = controller.prepare_engine_search().unwrap();
+        assert!(controller.commit_engine_search(t1.run_for_ui()));
+        let snap1 = controller.snapshot();
+        assert_eq!(snap1.move_count, 1);
+        assert_eq!(snap1.last_mark, Some([7, 7]));
+        assert!(!snap1.can_undo, "cannot undo AI's opening move H8");
+        assert!(snap1.can_play);
+
+        // Human plays H9 (7,8); AI replies I9 (8,8).
+        assert!(controller.play_human(7, 8));
+        let t2 = controller.prepare_engine_search().unwrap();
+        assert!(controller.commit_engine_search(t2.run_for_ui()));
+        let snap2 = controller.snapshot();
+        assert_eq!(snap2.move_count, 3);
+        assert_eq!(snap2.last_mark, Some([8, 8]));
+        assert!(snap2.can_undo);
+
+        // Undo reverts 2 plies cleanly back to H8 (White to move).
+        controller.undo_turn();
+        let snap3 = controller.snapshot();
+        assert_eq!(snap3.move_count, 1);
+        assert_eq!(snap3.side_to_move, WHITE);
+        assert!(!snap3.can_undo);
+
+        // Switching cleanly back to TwoPlayer Renju works without residual locks.
+        assert!(controller.new_game_with_clock(
+            BLACK,
+            RuleSet::Renju,
+            GameMode::TwoPlayer,
+            SearchClockMode::Timed,
+        ));
+        let snap4 = controller.snapshot();
+        assert_eq!(snap4.params.mode, "two_player");
+        assert_eq!(snap4.params.rule, "renju");
+        assert_eq!(snap4.params.clock_mode, "timed");
     }
 }

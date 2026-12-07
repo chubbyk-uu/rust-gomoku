@@ -98,11 +98,23 @@ impl BridgeRegistry {
         let mut config = load_default_config();
         SearchDifficulty::default().apply_to_config(&mut config);
         config.runtime.threads = default_interactive_threads();
-        if let Some(dir) = nnue_dir.filter(|s| !s.trim().is_empty()) {
-            config.runtime.nnue_dir = Some(dir);
+        if let Some(dir) = nnue_dir.as_deref().filter(|s| !s.trim().is_empty()) {
+            config.runtime.nnue_dir = Some(dir.to_string());
             config.runtime.use_nnue = true;
         }
-        let controller = Arc::new(Mutex::new(GameController::new(config).with_nnue_history()));
+        let mut ctrl = GameController::new(config).with_nnue_history();
+        let book_candidate = nnue_dir
+            .as_deref()
+            .map(|d| std::path::Path::new(d).join("freestyle_black_win.book"))
+            .filter(|p| p.is_file())
+            .or_else(|| rust_gomoku::freestyle_solver::resolve_default_freestyle_book_path(None));
+        if let Some(book_path) = book_candidate {
+            if let Ok(book) = rust_gomoku::freestyle_solver::WinningBook::load_from_file(&book_path)
+            {
+                ctrl = ctrl.with_freestyle_book(Arc::new(book));
+            }
+        }
+        let controller = Arc::new(Mutex::new(ctrl));
         self.controllers
             .lock()
             .map_err(|_| BridgeError::internal("Native handle registry is unavailable."))?
@@ -331,8 +343,11 @@ fn parse_clock_mode(value: Option<&str>) -> Result<SearchClockMode, BridgeError>
     match value {
         None | Some("timed") | Some("pro") => Ok(SearchClockMode::Timed),
         Some("untimed") | Some("casual") | Some("fixed") => Ok(SearchClockMode::Untimed),
+        Some("black_win") | Some("solved") | Some("unbeatable") => {
+            Ok(SearchClockMode::SolvedBlackWin)
+        }
         Some(_) => Err(BridgeError::invalid_request(
-            "clock_mode must be \"untimed\" or \"timed\".",
+            "clock_mode must be \"untimed\", \"timed\", or \"black_win\".",
         )),
     }
 }

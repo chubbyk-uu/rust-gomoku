@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.chubbykuu.rustgomoku"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.1.25"
+        versionCode = 26
+        versionName = "0.1.26"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -72,7 +72,7 @@ android {
     androidResources {
         // Store the models and the already compressed Ogg track without ZIP
         // compression so Android can open them as asset file descriptors.
-        noCompress += listOf("lz4", "bin", "ogg")
+        noCompress += listOf("lz4", "bin", "ogg", "book")
     }
 
     sourceSets {
@@ -103,6 +103,14 @@ val stageNnueAssets by tasks.registering(Sync::class) {
     }
     from(nnueSourceDir.resolveSibling("classical")) {
         include("model210901.bin")
+    }
+    val freestyleBookDir = file(
+        System.getenv("RUST_GOMOKU_FREESTYLE_BOOK")?.let { file(it).parent }
+            ?: repositoryRoot.resolve("data").takeIf { it.resolve("freestyle_black_win.book").isFile }?.absolutePath
+            ?: repositoryRoot.resolve("opponent/freestyle-book").absolutePath
+    )
+    from(freestyleBookDir) {
+        include("freestyle_black_win.book")
     }
     into(outputDirectory)
     doLast {

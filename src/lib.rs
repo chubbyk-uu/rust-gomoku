@@ -9,6 +9,7 @@ pub mod config;
 pub mod constants;
 pub mod eval;
 pub mod fast_engine;
+pub mod freestyle_solver;
 pub mod nnue;
 pub mod patterns;
 pub mod protocol;
