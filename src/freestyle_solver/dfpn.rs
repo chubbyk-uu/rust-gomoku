@@ -347,6 +347,9 @@ impl<'a> FreestyleDfpnSolver<'a> {
         book: &mut WinningBook,
         visited: &mut FastHashSet<u128>,
     ) -> Result<(), String> {
+        if board.moves_left() == 0 {
+            return Err("extract_white: board is full (draw)!".to_string());
+        }
         if board.p4_count(FE_WHITE, Pattern4::AFive) > 0 {
             return Err("extract_white: White has immediate AFive!".to_string());
         }
@@ -1984,6 +1987,13 @@ fn verify_white(
     path: &mut Vec<usize>,
     ply: usize,
 ) -> Result<(), String> {
+    if board.moves_left() == 0 {
+        return Err(format!(
+            "VERIFY FAIL: board is full (draw) at path {:?}",
+            format_path(path)
+        ));
+    }
+
     // White wins immediately -> failure!
     if board.p4_count(FE_WHITE, Pattern4::AFive) > 0 {
         return Err(format!(
@@ -2124,5 +2134,69 @@ mod tests {
         let mut rt_vct = VctSolver::new(1 << 16);
         let chosen = book.choose_winning_move(&mut fb, &mut rt_vct, 50_000);
         assert!(chosen.is_some());
+    }
+
+    #[test]
+    fn verify_winning_book_rejects_full_board_draw() {
+        use crate::board::Board;
+        use crate::constants::{BOARD_SIZE, EMPTY};
+        use crate::freestyle_solver::symmetry::canonical_key_from_board;
+        use crate::types::Move;
+
+        let target = 14 * BOARD_SIZE + 13; // (13, 14)
+        let mut black_moves = Vec::new();
+        let mut white_moves = Vec::new();
+        for y in 0..BOARD_SIZE {
+            for x in 0..BOARD_SIZE {
+                let pos = y * BOARD_SIZE + x;
+                if pos == target {
+                    continue;
+                }
+                if ((x / 2) + y) % 2 == 0 {
+                    black_moves.push(pos);
+                } else {
+                    white_moves.push(pos);
+                }
+            }
+        }
+        assert_eq!(black_moves.len(), 112);
+        assert_eq!(white_moves.len(), 112);
+
+        let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
+        let mut legacy = Board::new();
+        for i in 0..112 {
+            let bpos = black_moves[i];
+            fb.play(bpos);
+            legacy
+                .play(bpos as Move, Some(crate::constants::BLACK))
+                .unwrap();
+            let wpos = white_moves[i];
+            fb.play(wpos);
+            legacy
+                .play(wpos as Move, Some(crate::constants::WHITE))
+                .unwrap();
+        }
+        assert_eq!(fb.moves_left(), 1);
+        assert_eq!(fb.side_to_move(), FE_BLACK);
+        assert_eq!(legacy.winner(), EMPTY);
+
+        // Playing the 225th stone produces a draw, not a Black win.
+        let mut legacy_after = legacy.clone();
+        legacy_after
+            .play(target as Move, Some(crate::constants::BLACK))
+            .unwrap();
+        assert_eq!(legacy_after.winner(), EMPTY);
+        assert!(legacy_after.is_draw());
+
+        let mut book = WinningBook::new(5);
+        let (ckey, csym) = canonical_key_from_board(&fb);
+        book.insert_oriented(ckey, csym, target);
+
+        let err = verify_winning_book(&fb, &book, VctConfig::default())
+            .expect_err("224-ply board leading to a full-board draw must fail verification");
+        assert!(
+            err.contains("full") || err.contains("draw"),
+            "unexpected verifier error: {err}"
+        );
     }
 }

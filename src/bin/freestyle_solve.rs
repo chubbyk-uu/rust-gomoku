@@ -424,12 +424,19 @@ fn main() {
         merged
             .save_to_file(&out)
             .expect("failed to save merged book");
+        let out_bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        let fmt_label = if merged.is_compact_v2() {
+            "v2 compact"
+        } else {
+            "v1"
+        };
         println!(
-            "Merged {} book file(s) -> {} ({} entries, {} bytes raw)",
+            "Merged {} book file(s) -> {} ({} entries, {} bytes, {})",
             files.len(),
             out.display(),
             merged.len(),
-            24 + merged.len() * 17
+            out_bytes,
+            fmt_label
         );
         return;
     }

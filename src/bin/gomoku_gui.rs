@@ -69,13 +69,20 @@ fn main() {
     let mut controller = GameController::new_with_clock(config, initial_clock).with_nnue_history();
     if let Some(book_path) = resolve_default_freestyle_book_path(args.freestyle_book.as_deref()) {
         match WinningBook::load_from_file(&book_path) {
-            Ok(book) => {
+            Ok(book) if book.is_usable_from_empty_board() => {
                 eprintln!(
                     "gomoku gui Freestyle Black-win book: {} ({} entries)",
                     book_path.display(),
                     book.len()
                 );
                 controller = controller.with_freestyle_book(Arc::new(book));
+            }
+            Ok(book) => {
+                eprintln!(
+                    "warning: ignoring unusable Freestyle Black-win book {} ({} entries, missing empty-board move)",
+                    book_path.display(),
+                    book.len()
+                );
             }
             Err(err) => {
                 eprintln!(
@@ -1324,14 +1331,17 @@ const INDEX_HTML: &str = r#"<!doctype html>
       if (event.persisted) registerBrowserTab();
     });
     function refresh() { api('/state').catch(showError); }
-    function newGame(side) { api('/new?side=' + side + '&rule=' + selectedRule + '&mode=' + selectedMode + '&clock=' + selectedClock).catch(showError); }
+    function effectiveClock() {
+      return selectedMode === 'two_player' && selectedClock === 'black_win' ? 'timed' : selectedClock;
+    }
+    function newGame(side) { api('/new?side=' + side + '&rule=' + selectedRule + '&mode=' + selectedMode + '&clock=' + effectiveClock()).catch(showError); }
     function startTwoPlayer() { newGame('black'); }
     function setDifficulty(difficulty) { api('/difficulty?value=' + difficulty).catch(showError); }
     function setTimeLimit(ms) { api('/time_limit?ms=' + ms).catch(showError); }
     function setMultithread(enabled) { api('/threads?enabled=' + (enabled ? '1' : '0')).catch(showError); }
     function syncEmptyBoardSettings() {
-      if (state && state.move_count === 0 && !state.engine_thinking && selectedClock !== 'black_win') {
-        api('/new?side=black&rule=' + selectedRule + '&mode=' + selectedMode + '&clock=' + selectedClock).catch(showError);
+      if (state && state.move_count === 0 && !state.engine_thinking && (selectedMode === 'two_player' || selectedClock !== 'black_win')) {
+        api('/new?side=black&rule=' + selectedRule + '&mode=' + selectedMode + '&clock=' + effectiveClock()).catch(showError);
       }
     }
     function selectRule(rule) {
@@ -1360,6 +1370,9 @@ const INDEX_HTML: &str = r#"<!doctype html>
     }
     function selectMode(mode) {
       selectedMode = mode;
+      if (mode === 'two_player' && selectedClock === 'black_win') {
+        selectedClock = 'timed';
+      }
       renderRuleButtons();
       renderClockButtons();
       renderModeButtons();

@@ -453,7 +453,11 @@ impl GameController {
 
     /// Attach a loaded 15x15 Freestyle Black-first-win `WinningBook`.
     pub fn with_freestyle_book(mut self, book: Arc<crate::freestyle_solver::WinningBook>) -> Self {
-        self.freestyle_book = Some(book);
+        if book.is_usable_from_empty_board() {
+            self.freestyle_book = Some(book);
+        } else {
+            self.freestyle_book = None;
+        }
         self
     }
 
@@ -461,11 +465,13 @@ impl GameController {
         if self.engine_thinking {
             return;
         }
-        self.freestyle_book = book;
+        self.freestyle_book = book.filter(|b| b.is_usable_from_empty_board());
     }
 
     pub fn has_freestyle_book(&self) -> bool {
-        self.freestyle_book.is_some()
+        self.freestyle_book
+            .as_deref()
+            .is_some_and(crate::freestyle_solver::WinningBook::is_usable_from_empty_board)
     }
 
     pub fn needs_engine_move(&self) -> bool {
@@ -522,8 +528,8 @@ impl GameController {
         &mut self,
         mut human_side: Side,
         mut rule: RuleSet,
-        mut mode: GameMode,
-        clock_mode: SearchClockMode,
+        mode: GameMode,
+        mut clock_mode: SearchClockMode,
     ) -> bool {
         if human_side != BLACK && human_side != WHITE {
             self.error = Some(UiText::new(
@@ -532,8 +538,13 @@ impl GameController {
             ));
             return false;
         }
-        if clock_mode == SearchClockMode::SolvedBlackWin {
-            if self.freestyle_book.is_none() {
+        if mode == GameMode::TwoPlayer {
+            // Two-player mode never enters SolvedBlackWin.
+            if clock_mode == SearchClockMode::SolvedBlackWin {
+                clock_mode = SearchClockMode::Timed;
+            }
+        } else if clock_mode == SearchClockMode::SolvedBlackWin {
+            if !self.has_freestyle_book() {
                 self.error = Some(UiText::new(
                     "未加载无禁手必胜库，无法开启 AI 必胜模式。",
                     "Freestyle Black-win book is not loaded; cannot start AI Black-Win mode.",
@@ -542,7 +553,6 @@ impl GameController {
             }
             // Enforce mathematical invariants atomically: Freestyle, VsEngine, AI plays Black.
             rule = RuleSet::Freestyle;
-            mode = GameMode::VsEngine;
             human_side = WHITE;
         }
         self.generation = self.generation.wrapping_add(1);
@@ -1099,7 +1109,7 @@ impl GameController {
                     .unwrap_or("custom"),
                 use_nnue: nnue_active,
                 nnue_available,
-                freestyle_book_available: self.freestyle_book.is_some(),
+                freestyle_book_available: self.has_freestyle_book(),
                 depth: limits.max_depth,
                 width: limits.root_width,
                 threads: effective.runtime.threads,
@@ -2208,11 +2218,12 @@ mod tests {
         controller.set_freestyle_book(Some(Arc::new(book)));
         assert!(controller.snapshot().params.freestyle_book_available);
 
-        // Even if caller passes conflicting args (BLACK, Renju, TwoPlayer), controller normalizes!
+        // Within VsEngine, passing conflicting side/rule (BLACK, Renju) with SolvedBlackWin
+        // normalizes atomically to White human + Freestyle.
         assert!(controller.new_game_with_clock(
             BLACK,
             RuleSet::Renju,
-            GameMode::TwoPlayer,
+            GameMode::VsEngine,
             SearchClockMode::SolvedBlackWin,
         ));
         let snap0 = controller.snapshot();
@@ -2221,6 +2232,35 @@ mod tests {
         assert_eq!(snap0.params.mode, "vs_engine");
         assert_eq!(snap0.params.clock_mode, "black_win");
         assert!(controller.needs_engine_move());
+
+        // Switching to TwoPlayer while a stale `SolvedBlackWin` clock is passed (via `new_game`
+        // or directly) MUST open TwoPlayer rather than forcing AI Black-Win!
+        assert!(controller.new_game(BLACK, RuleSet::Renju, GameMode::TwoPlayer));
+        let snap_tp = controller.snapshot();
+        assert_eq!(snap_tp.params.mode, "two_player");
+        assert_eq!(snap_tp.params.rule, "renju");
+        assert_ne!(snap_tp.params.clock_mode, "black_win");
+        assert!(!controller.needs_engine_move());
+
+        assert!(controller.new_game_with_clock(
+            BLACK,
+            RuleSet::Freestyle,
+            GameMode::TwoPlayer,
+            SearchClockMode::SolvedBlackWin,
+        ));
+        let snap_tp2 = controller.snapshot();
+        assert_eq!(snap_tp2.params.mode, "two_player");
+        assert_eq!(snap_tp2.params.rule, "freestyle");
+        assert_ne!(snap_tp2.params.clock_mode, "black_win");
+        assert!(!controller.needs_engine_move());
+
+        // Re-enter SolvedBlackWin for AI move + undo verification.
+        assert!(controller.new_game_with_clock(
+            WHITE,
+            RuleSet::Freestyle,
+            GameMode::VsEngine,
+            SearchClockMode::SolvedBlackWin,
+        ));
 
         // AI plays H8 instantly.
         let t1 = controller.prepare_engine_search().unwrap();
@@ -2258,5 +2298,43 @@ mod tests {
         assert_eq!(snap4.params.mode, "two_player");
         assert_eq!(snap4.params.rule, "renju");
         assert_eq!(snap4.params.clock_mode, "timed");
+    }
+
+    #[test]
+    fn empty_or_openingless_freestyle_book_does_not_enable_black_win_mode() {
+        let tmp = std::env::temp_dir().join("rg_empty_book_app_test.book");
+        let empty = crate::freestyle_solver::WinningBook::new(5);
+        empty.save_to_file(&tmp).unwrap();
+        let loaded_empty =
+            Arc::new(crate::freestyle_solver::WinningBook::load_from_file(&tmp).unwrap());
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut controller = GameController::new(load_default_config())
+            .with_freestyle_book(Arc::clone(&loaded_empty));
+        assert!(!controller.has_freestyle_book());
+        assert!(!controller.snapshot().params.freestyle_book_available);
+
+        controller.set_freestyle_book(Some(loaded_empty));
+        assert!(!controller.has_freestyle_book());
+        assert!(!controller.new_game_with_clock(
+            WHITE,
+            RuleSet::Freestyle,
+            GameMode::VsEngine,
+            SearchClockMode::SolvedBlackWin,
+        ));
+        assert!(controller.snapshot().error.is_some());
+
+        // A non-empty book without an empty-board opening entry is also rejected.
+        let mut openingless = crate::freestyle_solver::WinningBook::new(5);
+        openingless.insert_canonical(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210, 42);
+        controller.set_freestyle_book(Some(Arc::new(openingless)));
+        assert!(!controller.has_freestyle_book());
+        assert!(!controller.snapshot().params.freestyle_book_available);
+        assert!(!controller.new_game_with_clock(
+            WHITE,
+            RuleSet::Freestyle,
+            GameMode::VsEngine,
+            SearchClockMode::SolvedBlackWin,
+        ));
     }
 }

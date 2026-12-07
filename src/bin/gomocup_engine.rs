@@ -51,7 +51,11 @@ fn main() {
             eprintln!("failed to load --freestyle-book {book_path}: {e}");
             std::process::exit(2);
         });
-        protocol.freestyle_book = Some(std::sync::Arc::new(book));
+        if book.is_empty() {
+            eprintln!("warning: ignoring empty --freestyle-book {book_path}");
+        } else {
+            protocol.freestyle_book = Some(std::sync::Arc::new(book));
+        }
     }
 
     let stdin = io::stdin();

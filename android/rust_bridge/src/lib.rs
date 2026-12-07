@@ -111,7 +111,9 @@ impl BridgeRegistry {
         if let Some(book_path) = book_candidate {
             if let Ok(book) = rust_gomoku::freestyle_solver::WinningBook::load_from_file(&book_path)
             {
-                ctrl = ctrl.with_freestyle_book(Arc::new(book));
+                if book.is_usable_from_empty_board() {
+                    ctrl = ctrl.with_freestyle_book(Arc::new(book));
+                }
             }
         }
         let controller = Arc::new(Mutex::new(ctrl));

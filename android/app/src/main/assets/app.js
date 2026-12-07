@@ -279,7 +279,8 @@ function render(state) {
   const blackWinBtn = document.getElementById("opt-clockmode-blackwin");
   if (blackWinBtn) {
     blackWinBtn.hidden = !hasBook;
-    blackWinBtn.disabled = !hasBook;
+    blackWinBtn.dataset.modeLocked = String(!hasBook);
+    blackWinBtn.disabled = busy || Boolean(state && state.engine_thinking) || !hasBook;
   }
   setSegmentValue("opt-gamemode", state.params.mode);
   setSegmentValue("opt-clockmode", isBlackWin && hasBook ? "black_win" : (isTimed ? "timed" : "untimed"));
@@ -636,17 +637,31 @@ function syncNewGameMode() {
   const clockMode = segValue("opt-clockmode");
   const timed = clockMode === "timed";
   const blackWin = !twoPlayer && clockMode === "black_win";
+  const locked = busy || Boolean(lastState && lastState.engine_thinking);
+  const hasBook = Boolean(lastState && lastState.params && lastState.params.freestyle_book_available);
   for (const row of document.querySelectorAll("[data-engine-only]")) {
     row.hidden = twoPlayer;
   }
   const blackSideBtn = document.querySelector('#opt-side button[data-value="black"]');
   const renjuRuleBtn = document.querySelector('#opt-rule button[data-value="renju"]');
+  const blackWinBtn = document.getElementById("opt-clockmode-blackwin");
   if (blackWin) {
     setSegmentValue("opt-side", "white");
     setSegmentValue("opt-rule", "freestyle");
   }
-  if (blackSideBtn) blackSideBtn.disabled = blackWin;
-  if (renjuRuleBtn) renjuRuleBtn.disabled = blackWin;
+  if (blackSideBtn) {
+    blackSideBtn.dataset.modeLocked = String(blackWin);
+    blackSideBtn.disabled = locked || blackWin;
+  }
+  if (renjuRuleBtn) {
+    renjuRuleBtn.dataset.modeLocked = String(blackWin);
+    renjuRuleBtn.disabled = locked || blackWin;
+  }
+  if (blackWinBtn) {
+    blackWinBtn.hidden = !hasBook;
+    blackWinBtn.dataset.modeLocked = String(!hasBook);
+    blackWinBtn.disabled = locked || !hasBook;
+  }
   const diffRow = document.getElementById("newgame-difficulty-row");
   const timeRow = document.getElementById("newgame-timelimit-row");
   const blackWinHint = document.getElementById("newgame-blackwin-hint");
@@ -717,7 +732,8 @@ function bindEvents() {
     const mode = segValue("opt-gamemode");
     const human_side = segValue("opt-side");
     const rule = segValue("opt-rule");
-    const clock_mode = segValue("opt-clockmode");
+    const rawClockMode = segValue("opt-clockmode");
+    const clock_mode = (mode === "two_player" && rawClockMode === "black_win") ? "timed" : rawClockMode;
     const difficulty = segValue("opt-difficulty");
     const time_limit_ms = Number(segValue("opt-timelimit")) || 1000;
     closeSheet("newgame");

@@ -43,6 +43,7 @@ function element() {
   const attributes = new Map();
   return {
     classList: classList(),
+    dataset: {},
     disabled: false,
     getAttribute: (name) => attributes.get(name),
     setAttribute: (name, value) => attributes.set(name, value),
@@ -122,6 +123,20 @@ test("busy and engine thinking disable every new-game control", () => {
 
   syncBusyControls(document_, false, { engine_thinking: false, can_undo: false });
   assert.equal(document_.elements["btn-undo"].disabled, true);
+});
+
+test("syncBusyControls preserves modeLocked disabled buttons across refreshes", () => {
+  const document_ = fakeDocument();
+  document_.options[0].dataset.modeLocked = "true";
+  document_.options[1].dataset.modeLocked = "false";
+
+  syncBusyControls(document_, true, { engine_thinking: false, can_undo: true });
+  assert.ok(document_.options.every((button) => button.disabled));
+
+  syncBusyControls(document_, false, { engine_thinking: false, can_undo: true });
+  assert.equal(document_.options[0].disabled, true);
+  assert.equal(document_.options[1].disabled, false);
+  assert.equal(document_.options[2].disabled, false);
 });
 
 test("opening and closing a dialog keeps its visibility and inert state synchronized", () => {
@@ -228,6 +243,9 @@ test("the packaged page wires all tested UI helpers before app startup", () => {
   assert.match(appScript, /renderNnueEstimate\(state\)/);
   assert.match(appScript, /NNUE \(Mix9svq · FastEngine\)/);
   assert.match(appScript, /op: "new_game", human_side, rule, mode, clock_mode/);
+  assert.match(appScript, /mode === "two_player" && rawClockMode === "black_win"/);
+  assert.match(appScript, /blackSideBtn\.dataset\.modeLocked = String\(blackWin\)/);
+  assert.match(appScript, /renjuRuleBtn\.dataset\.modeLocked = String\(blackWin\)/);
   assert.match(page, /id="meta-difficulty"/);
   assert.match(appScript, /getElementById\("meta-difficulty"\)/);
   for (const difficulty of ["beginner", "normal", "senior", "master"]) {

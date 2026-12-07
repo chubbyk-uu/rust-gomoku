@@ -1023,6 +1023,9 @@ impl GomocupProtocol {
             return None;
         }
         let book = self.freestyle_book.as_ref()?.clone();
+        if book.is_empty() {
+            return None;
+        }
         let mut fb = crate::fast_engine::board::FastBoard::new(
             RuleSet::Freestyle,
             crate::fast_engine::board::CandRange::Square3Line4,
@@ -1037,8 +1040,33 @@ impl GomocupProtocol {
         if fb.side_to_move() != crate::fast_engine::pattern::FE_BLACK {
             return None;
         }
-        let mut vct = crate::freestyle_solver::vct::VctSolver::new(1 << 16);
-        let pos = book.choose_winning_move(&mut fb, &mut vct, 0)?;
+        let pos = if let Some(hit) = book.lookup_immediate_or_book_move(&fb) {
+            hit
+        } else {
+            let limits = self.current_search_limits();
+            let vct_node_limit = limits.node_limit.map(|n| n as u64).unwrap_or(0);
+            if vct_node_limit == 1 {
+                return None;
+            }
+            let deadline = limits.time_limit_ms.map(|budget_ms| {
+                let vct_budget_ms = if budget_ms < 50.0 {
+                    budget_ms * 0.5
+                } else {
+                    (budget_ms - 5.0).max(1.0)
+                };
+                cmd_start + std::time::Duration::from_secs_f64(vct_budget_ms.max(0.0) / 1000.0)
+            });
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return None;
+            }
+            let tt_cap = if vct_node_limit > 0 {
+                (vct_node_limit as usize).min(1 << 16)
+            } else {
+                1 << 16
+            };
+            let mut vct = crate::freestyle_solver::vct::VctSolver::new(tt_cap);
+            book.choose_winning_move_with_budget(&mut fb, &mut vct, vct_node_limit, deadline)?
+        };
         let (x, y) = self.commit_searched_move(pos as Move)?;
         let elapsed_ms = cmd_start.elapsed().as_secs_f64() * 1000.0;
         Some(vec![
@@ -1634,5 +1662,85 @@ mod tests {
         assert_eq!(p.board.undo().unwrap().side, BLACK);
         assert!(!p.board.is_terminal());
         assert_eq!(p.board.zobrist_key(), original_key);
+    }
+
+    #[test]
+    fn freestyle_book_vct_respects_max_node_and_timeout_turn() {
+        use crate::freestyle_solver::WinningBook;
+
+        let mut book = WinningBook::new(5);
+        book.insert_empty_board_center();
+        let book = std::sync::Arc::new(book);
+
+        // 1. Direct O(1) book hit (empty board -> H8) still works even under tight budgets.
+        {
+            let mut p = GomocupProtocol::default();
+            p.freestyle_book = Some(std::sync::Arc::clone(&book));
+            p.handle_line("INFO rule 0");
+            p.handle_line("INFO timeout_turn 1");
+            p.handle_line("INFO max_node 1");
+            assert_eq!(p.handle_line("START 15"), vec!["OK"]);
+            let resp = p.handle_line("BEGIN");
+            assert!(
+                resp.iter()
+                    .any(|l| l.starts_with("MESSAGE freestyle_black_win ")),
+                "direct book hit should succeed under tight limits, got {resp:?}"
+            );
+            assert_eq!(resp.last().map(String::as_str), Some("7,7"));
+        }
+
+        // 2. Book miss needing leaf VCT (Huayue move 5): succeeds with generous limits.
+        let setup_huayue = |p: &mut GomocupProtocol| {
+            assert_eq!(p.handle_line("START 15"), vec!["OK"]);
+            p.handle_line("BOARD");
+            p.handle_line("7,7,1");
+            p.handle_line("7,8,2");
+            p.handle_line("8,8,1");
+            p.handle_line("0,0,2");
+            p.handle_line("8,6,1");
+            p.handle_line("0,2,2");
+        };
+
+        {
+            let mut p = GomocupProtocol::default();
+            p.freestyle_book = Some(std::sync::Arc::clone(&book));
+            p.handle_line("INFO rule 0");
+            p.handle_line("INFO timeout_turn 5000");
+            setup_huayue(&mut p);
+            let resp = p.handle_line("DONE");
+            assert!(
+                resp.iter()
+                    .any(|l| l.starts_with("MESSAGE freestyle_black_win ")),
+                "expected freestyle book VCT win under generous limits, got {resp:?}"
+            );
+        }
+
+        // 3. Same position under tight INFO max_node 1 and timeout_turn 1 must NOT run unbounded VCT.
+        {
+            let mut p = GomocupProtocol::default();
+            p.fast_nnue = false;
+            p.freestyle_book = Some(std::sync::Arc::clone(&book));
+            p.handle_line("INFO rule 0");
+            p.handle_line("INFO timeout_turn 1");
+            p.handle_line("INFO max_node 1");
+            setup_huayue(&mut p);
+            let t0 = std::time::Instant::now();
+            let resp = p.handle_line("DONE");
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert!(
+                !resp
+                    .iter()
+                    .any(|l| l.starts_with("MESSAGE freestyle_black_win ")),
+                "book VCT must be bypassed/aborted when max_node=1 & timeout_turn=1, got {resp:?}"
+            );
+            assert!(
+                resp.last().is_some_and(|s| s.contains(',')),
+                "expected fallback legal move coordinate, got {resp:?}"
+            );
+            assert!(
+                elapsed_ms < 200.0,
+                "bounded fallback took too long ({elapsed_ms:.2}ms)"
+            );
+        }
     }
 }

@@ -45,7 +45,7 @@
     for (const button of document_.querySelectorAll(
       "#opt-gamemode button, #opt-side button, #opt-rule button, #opt-clockmode button, #opt-difficulty button, #opt-timelimit button",
     )) {
-      button.disabled = busy || engineThinking;
+      button.disabled = busy || engineThinking || button.dataset?.modeLocked === "true";
     }
     for (const id of ["more-difficulty", "more-timelimit", "opt-multithread"]) {
       const el = document_.getElementById(id);

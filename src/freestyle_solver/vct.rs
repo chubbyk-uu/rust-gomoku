@@ -73,6 +73,7 @@ pub struct VctSolver {
     max_tt_entries: usize,
     nodes: u64,
     node_limit: u64,
+    deadline: Option<std::time::Instant>,
     aborted: bool,
 }
 
@@ -86,8 +87,13 @@ impl VctSolver {
             max_tt_entries,
             nodes: 0,
             node_limit: 0,
+            deadline: None,
             aborted: false,
         }
+    }
+
+    pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
+        self.deadline = deadline;
     }
 
     pub fn clear_tt(&mut self) {
@@ -222,6 +228,13 @@ impl VctSolver {
         if self.node_limit != 0 && self.nodes >= self.node_limit {
             self.aborted = true;
             return true;
+        }
+        if let Some(deadline) = self.deadline {
+            if (self.nodes == 1 || (self.nodes & 63) == 0) && std::time::Instant::now() >= deadline
+            {
+                self.aborted = true;
+                return true;
+            }
         }
         false
     }
