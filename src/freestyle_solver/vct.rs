@@ -57,11 +57,15 @@ pub struct VctOutcome {
 #[derive(Clone, Copy, Debug)]
 enum TtEntry {
     /// Proven win; stores winning move in canonical coordinates together with
-    /// the exact `(req_threats, req_attack)` budget required along the proof.
+    /// the exact `(req_threats, req_attack)` budget required along the proof,
+    /// plus any proven lower-threat failure bounds.
     Win {
         mv: u8,
         req_threats: u8,
         req_attack: u8,
+        fail_threats: i8,
+        fail_attack: u8,
+        exact_min_max_attack: u8,
     },
     /// Failed to prove with at least `(max_threats, max_attack_moves)`.
     Fail { max_threats: u8, max_attack: u8 },
@@ -147,18 +151,57 @@ impl VctSolver {
             self.tt.clear();
         }
 
+        let (root_key, root_sym) = sym.canonical();
+        if !collect_relevant {
+            if let Some(&TtEntry::Win {
+                mv: cmv,
+                req_threats,
+                req_attack,
+                exact_min_max_attack,
+                ..
+            }) = self.tt.get(&root_key)
+            {
+                if exact_min_max_attack != 0
+                    && exact_min_max_attack == cfg.max_attack_moves
+                    && req_threats <= cfg.max_threats
+                    && req_attack <= cfg.max_attack_moves
+                {
+                    let actual = inverse_transform_pos(cmv as usize, root_sym);
+                    if actual < BOARD_AREA && board.is_empty(actual) {
+                        return VctOutcome {
+                            winning_move: Some(actual),
+                            nodes: 1,
+                            aborted: false,
+                            relevant_cells: Bitboard225::empty(),
+                        };
+                    }
+                }
+            }
+        }
+
         let mut relevant = Bitboard225::empty();
 
         // Try fast pure VCF first whenever threats > 0 so short four-wins are found immediately.
         if cfg.max_threats > 0 {
-            if let Some((mv, _, _)) = self.vct_or(
+            let mut hit_attack_limit = false;
+            if let Some((mv, _, ua)) = self.vct_or(
                 board,
                 sym,
                 0,
                 cfg.max_attack_moves,
                 collect_relevant,
                 &mut relevant,
+                &mut hit_attack_limit,
             ) {
+                if !self.aborted && !collect_relevant {
+                    self.store_root_exact_win(
+                        root_key,
+                        transform_pos(mv, root_sym) as u8,
+                        0,
+                        ua,
+                        cfg.max_attack_moves,
+                    );
+                }
                 return VctOutcome {
                     winning_move: Some(mv),
                     nodes: self.nodes,
@@ -182,14 +225,25 @@ impl VctSolver {
         let start_t = if cfg.max_threats == 0 { 0 } else { 1 };
         for t in start_t..=cfg.max_threats {
             relevant = Bitboard225::empty();
-            if let Some((mv, _, _)) = self.vct_or(
+            let mut hit_attack_limit = false;
+            if let Some((mv, _, ua)) = self.vct_or(
                 board,
                 sym,
                 t,
                 cfg.max_attack_moves,
                 collect_relevant,
                 &mut relevant,
+                &mut hit_attack_limit,
             ) {
+                if !self.aborted && !collect_relevant {
+                    self.store_root_exact_win(
+                        root_key,
+                        transform_pos(mv, root_sym) as u8,
+                        t,
+                        ua,
+                        cfg.max_attack_moves,
+                    );
+                }
                 winning_move = Some(mv);
                 break;
             }
@@ -239,6 +293,7 @@ impl VctSolver {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn vct_or(
         &mut self,
         board: &mut FastBoard,
@@ -247,6 +302,7 @@ impl VctSolver {
         rem_attack: u8,
         collect_relevant: bool,
         relevant: &mut Bitboard225,
+        hit_attack_limit: &mut bool,
     ) -> Option<(usize, u8, u8)> {
         if self.aborted || self.bump_node() {
             return None;
@@ -269,7 +325,11 @@ impl VctSolver {
         // 2. Must defend opponent's immediate five threat (defender counter-four).
         let def_five_cnt = board.p4_count(def, Pattern4::AFive);
         if def_five_cnt > 0 {
-            if def_five_cnt >= 2 || rem_attack == 0 {
+            if def_five_cnt >= 2 {
+                return None;
+            }
+            if rem_attack == 0 {
+                *hit_attack_limit = true;
                 return None;
             }
             let block = find_p4_pos(board, def, Pattern4::AFive) as usize;
@@ -300,6 +360,7 @@ impl VctSolver {
             let threat_cost = u8::from(!is_four);
             let next_threats = rem_threats - threat_cost;
             let mut sub_rel = Bitboard225::empty();
+            let mut child_hit = false;
             board.play(block);
             sym.play(att, block);
             let sub = self.vct_and(
@@ -309,6 +370,7 @@ impl VctSolver {
                 rem_attack - 1,
                 collect_relevant,
                 &mut sub_rel,
+                &mut child_hit,
             );
             sym.undo(att, block);
             board.undo();
@@ -318,6 +380,9 @@ impl VctSolver {
                     or_bitboard(relevant, &sub_rel);
                 }
                 return Some((block, ut.saturating_add(threat_cost), ua.saturating_add(1)));
+            }
+            if child_hit {
+                *hit_attack_limit = true;
             }
             return None;
         }
@@ -334,6 +399,7 @@ impl VctSolver {
         }
 
         if rem_attack == 0 {
+            *hit_attack_limit = true;
             return None;
         }
 
@@ -345,6 +411,9 @@ impl VctSolver {
                     mv: cmv,
                     req_threats,
                     req_attack,
+                    fail_threats,
+                    fail_attack,
+                    ..
                 } => {
                     if !collect_relevant && req_threats <= rem_threats && req_attack <= rem_attack {
                         let actual = inverse_transform_pos(cmv as usize, canon_sym);
@@ -352,12 +421,21 @@ impl VctSolver {
                             return Some((actual, req_threats, req_attack));
                         }
                     }
+                    if (rem_threats as i8) <= fail_threats && rem_attack <= fail_attack {
+                        if fail_attack < u8::MAX {
+                            *hit_attack_limit = true;
+                        }
+                        return None;
+                    }
                 }
                 TtEntry::Fail {
                     max_threats: ft,
                     max_attack: fa,
                 } => {
                     if ft >= rem_threats && fa >= rem_attack {
+                        if fa < u8::MAX {
+                            *hit_attack_limit = true;
+                        }
                         return None;
                     }
                 }
@@ -396,12 +474,13 @@ impl VctSolver {
         }
 
         if mlen == 0 {
-            self.store_fail(canon_key, rem_threats, rem_attack);
+            self.store_fail(canon_key, rem_threats, u8::MAX);
             return None;
         }
 
         moves[..mlen].sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
+        let mut or_hit_attack = false;
         for i in 0..mlen {
             let pos = moves[i].0 as usize;
             let is_four = moves[i].1 >= 100;
@@ -409,6 +488,7 @@ impl VctSolver {
             let next_threats = rem_threats - threat_cost;
 
             let mut sub_rel = Bitboard225::empty();
+            let mut child_hit = false;
             board.play(pos);
             sym.play(att, pos);
             let sub = self.vct_and(
@@ -418,6 +498,7 @@ impl VctSolver {
                 rem_attack - 1,
                 collect_relevant,
                 &mut sub_rel,
+                &mut child_hit,
             );
             sym.undo(att, pos);
             board.undo();
@@ -436,14 +517,20 @@ impl VctSolver {
             if self.aborted {
                 return None;
             }
+            or_hit_attack |= child_hit;
         }
 
         if !self.aborted {
-            self.store_fail(canon_key, rem_threats, rem_attack);
+            let eff_attack = if or_hit_attack { rem_attack } else { u8::MAX };
+            self.store_fail(canon_key, rem_threats, eff_attack);
+        }
+        if or_hit_attack {
+            *hit_attack_limit = true;
         }
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn vct_and(
         &mut self,
         board: &mut FastBoard,
@@ -452,6 +539,7 @@ impl VctSolver {
         rem_attack: u8,
         collect_relevant: bool,
         relevant: &mut Bitboard225,
+        hit_attack_limit: &mut bool,
     ) -> Option<(u8, u8)> {
         if self.aborted || self.bump_node() {
             return None;
@@ -489,6 +577,7 @@ impl VctSolver {
                     rem_attack,
                     collect_relevant,
                     relevant,
+                    hit_attack_limit,
                 )
                 .map(|(_, ut, ua)| (ut, ua));
             sym.undo(def, block);
@@ -525,6 +614,7 @@ impl VctSolver {
             if collect_relevant {
                 relevant.set(pos);
             }
+            let mut child_hit = false;
             board.play(pos);
             sym.play(def, pos);
             let sub = self.vct_or(
@@ -534,10 +624,14 @@ impl VctSolver {
                 rem_attack,
                 collect_relevant,
                 relevant,
+                &mut child_hit,
             );
             sym.undo(def, pos);
             board.undo();
             let Some((_, ut, ua)) = sub else {
+                if child_hit {
+                    *hit_attack_limit = true;
+                }
                 return None;
             };
             max_ut = max_ut.max(ut);
@@ -557,20 +651,44 @@ impl VctSolver {
                 mv,
                 req_threats: old_t,
                 req_attack: old_a,
+                exact_min_max_attack,
+                ..
             }) => {
                 if (req_threats, req_attack) < (*old_t, *old_a) {
                     *mv = cmv;
                     *old_t = req_threats;
                     *old_a = req_attack;
+                    *exact_min_max_attack = 0;
                 }
             }
-            _ => {
+            Some(TtEntry::Fail {
+                max_threats,
+                max_attack,
+            }) => {
+                let ft = *max_threats as i8;
+                let fa = *max_attack;
                 self.tt.insert(
                     canon_key,
                     TtEntry::Win {
                         mv: cmv,
                         req_threats,
                         req_attack,
+                        fail_threats: ft,
+                        fail_attack: fa,
+                        exact_min_max_attack: 0,
+                    },
+                );
+            }
+            None => {
+                self.tt.insert(
+                    canon_key,
+                    TtEntry::Win {
+                        mv: cmv,
+                        req_threats,
+                        req_attack,
+                        fail_threats: -1,
+                        fail_attack: 0,
+                        exact_min_max_attack: 0,
                     },
                 );
             }
@@ -578,9 +696,60 @@ impl VctSolver {
     }
 
     #[inline]
+    fn store_root_exact_win(
+        &mut self,
+        canon_key: u128,
+        cmv: u8,
+        req_threats: u8,
+        req_attack: u8,
+        max_attack_moves: u8,
+    ) {
+        let (mut ft, mut fa) = match self.tt.get(&canon_key) {
+            Some(&TtEntry::Win {
+                fail_threats,
+                fail_attack,
+                ..
+            }) => (fail_threats, fail_attack),
+            Some(&TtEntry::Fail {
+                max_threats,
+                max_attack,
+            }) => (max_threats as i8, max_attack),
+            None => (-1, 0),
+        };
+        if req_threats > 0 {
+            let implied_ft = (req_threats as i8) - 1;
+            if implied_ft > ft || (implied_ft == ft && max_attack_moves > fa) {
+                ft = implied_ft;
+                fa = max_attack_moves;
+            }
+        }
+        self.tt.insert(
+            canon_key,
+            TtEntry::Win {
+                mv: cmv,
+                req_threats,
+                req_attack,
+                fail_threats: ft,
+                fail_attack: fa,
+                exact_min_max_attack: max_attack_moves,
+            },
+        );
+    }
+
+    #[inline]
     fn store_fail(&mut self, canon_key: u128, rem_threats: u8, rem_attack: u8) {
         match self.tt.get_mut(&canon_key) {
-            Some(TtEntry::Win { .. }) => {}
+            Some(TtEntry::Win {
+                fail_threats,
+                fail_attack,
+                ..
+            }) => {
+                let rt = rem_threats as i8;
+                if rt > *fail_threats || (rt == *fail_threats && rem_attack > *fail_attack) {
+                    *fail_threats = rt;
+                    *fail_attack = rem_attack;
+                }
+            }
             Some(TtEntry::Fail {
                 max_threats,
                 max_attack,

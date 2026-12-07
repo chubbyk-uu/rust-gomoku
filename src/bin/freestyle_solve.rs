@@ -402,10 +402,30 @@ fn main() {
                 files.push(inp);
             }
         }
+        let mut v1_books = Vec::new();
+        let mut v2_books = Vec::new();
         for f in &files {
             let b = WinningBook::load_from_file(f)
                 .unwrap_or_else(|e| panic!("failed to load {}: {e}", f.display()));
-            merged.merge_from(&b);
+            if b.is_compact_v2() {
+                v2_books.push(b);
+            } else {
+                v1_books.push(b);
+            }
+        }
+        // Merge all v1 inputs first so cross-file 128-bit keys folding to the
+        // same 64-bit key are detected if later mixed with compact v2 inputs.
+        for b in &v1_books {
+            if let Err(err) = merged.merge_from(b) {
+                eprintln!("merge failed: {err}");
+                std::process::exit(1);
+            }
+        }
+        for b in &v2_books {
+            if let Err(err) = merged.merge_from(b) {
+                eprintln!("merge failed: {err}");
+                std::process::exit(1);
+            }
         }
         if add_center {
             merged.insert_empty_board_center();

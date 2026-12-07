@@ -19,7 +19,7 @@ use crate::fast_engine::movegen::find_p4_pos;
 use crate::fast_engine::pattern::{Pattern4, FE_BLACK, FE_WHITE};
 use crate::freestyle_solver::symmetry::{
     canonical_key_from_board, inverse_transform_pos, transform_pos, FastBuildHasher, FastHashMap,
-    CENTER_POS,
+    SymHashTracker, CENTER_POS,
 };
 use crate::freestyle_solver::vct::{VctConfig, VctSolver};
 use crate::rules::RuleSet;
@@ -116,17 +116,46 @@ impl WinningBook {
         !self.compact_keys.is_empty()
     }
 
-    /// Return `true` when the book contains at least one entry AND has a legal
-    /// opening move from the empty 15x15 Freestyle board.
+    /// Return `true` when the book contains an empty-board opening move AND
+    /// legal Black move-3 replies for every single White move-2 response (`224/224`).
     pub fn is_usable_from_empty_board(&self) -> bool {
         if self.is_empty() {
             return false;
         }
-        let empty = FastBoard::new(
+        let mut fb = FastBoard::new(
             RuleSet::Freestyle,
             crate::fast_engine::board::CandRange::Square3Line4,
         );
-        matches!(self.lookup_board(&empty), Some(mv) if mv < BOARD_AREA && empty.is_empty(mv))
+        let mut sym = SymHashTracker::from_board(&fb);
+        let Some(m1) = self.lookup_board(&fb) else {
+            return false;
+        };
+        if m1 >= BOARD_AREA || !fb.is_empty(m1) {
+            return false;
+        }
+        fb.play(m1);
+        sym.play(FE_BLACK, m1);
+
+        let mut all_ok = true;
+        for w2 in 0..BOARD_AREA {
+            if w2 == m1 {
+                continue;
+            }
+            fb.play(w2);
+            sym.play(FE_WHITE, w2);
+            let (ckey, csym) = sym.canonical();
+            let hit = matches!(
+                self.lookup_oriented(ckey, csym),
+                Some(m3) if m3 < BOARD_AREA && fb.is_empty(m3)
+            );
+            sym.undo(FE_WHITE, w2);
+            fb.undo();
+            if !hit {
+                all_ok = false;
+                break;
+            }
+        }
+        all_ok
     }
 
     /// Insert a Black move for a board given its `(canonical_key, sym)`.
@@ -215,19 +244,20 @@ impl WinningBook {
     }
 
     /// Runtime move selector for the 100% Black-win Freestyle mode with optional
-    /// VCT node budget (`0` = unlimited) and optional wall-clock deadline.
-    pub fn choose_winning_move_with_budget(
+    /// VCT node budget (`0` = unlimited) and optional wall-clock deadline,
+    /// returning `(chosen_move, vct_nodes_visited)`.
+    pub fn choose_winning_move_with_budget_nodes(
         &self,
         board: &mut FastBoard,
         vct: &mut VctSolver,
         vct_node_limit: u64,
         deadline: Option<std::time::Instant>,
-    ) -> Option<usize> {
+    ) -> (Option<usize>, u64) {
         if let Some(mv) = self.lookup_immediate_or_book_move(board) {
-            return Some(mv);
+            return (Some(mv), 0);
         }
         if vct_node_limit == 1 || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            return None;
+            return (None, 0);
         }
         let cfg = VctConfig {
             max_threats: self.vct_max_depth as u8,
@@ -237,7 +267,20 @@ impl WinningBook {
         vct.set_deadline(deadline);
         let outcome = vct.solve_vct(board, cfg, false);
         vct.set_deadline(None);
-        outcome.winning_move
+        (outcome.winning_move, outcome.nodes)
+    }
+
+    /// Runtime move selector for the 100% Black-win Freestyle mode with optional
+    /// VCT node budget (`0` = unlimited) and optional wall-clock deadline.
+    pub fn choose_winning_move_with_budget(
+        &self,
+        board: &mut FastBoard,
+        vct: &mut VctSolver,
+        vct_node_limit: u64,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<usize> {
+        self.choose_winning_move_with_budget_nodes(board, vct, vct_node_limit, deadline)
+            .0
     }
 
     /// Runtime move selector for the 100% Black-win Freestyle mode:
@@ -254,13 +297,14 @@ impl WinningBook {
         self.choose_winning_move_with_budget(board, vct, vct_node_limit, None)
     }
 
-    fn sorted_compact_pairs(&self) -> Vec<(u64, u8)> {
+    fn sorted_compact_pairs(&self) -> io::Result<Vec<(u64, u8)>> {
         if self.is_compact_v2() {
-            self.compact_keys
+            Ok(self
+                .compact_keys
                 .iter()
                 .copied()
                 .zip(self.compact_moves.iter().copied())
-                .collect()
+                .collect())
         } else {
             let mut pairs: Vec<(u64, u8)> = self
                 .entries
@@ -268,39 +312,45 @@ impl WinningBook {
                 .map(|(&k, &v)| (fold_key128_to_64(k), v))
                 .collect();
             pairs.sort_unstable_by_key(|&(k, _)| k);
-            pairs.dedup_by_key(|p| p.0);
-            pairs
+            for win in pairs.windows(2) {
+                if win[0].0 == win[1].0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "64-bit key collision detected while converting v1 book to compact v2: {:#x}",
+                            win[0].0
+                        ),
+                    ));
+                }
+            }
+            Ok(pairs)
         }
     }
 
     /// Merge another book into `self` (preserving existing entries on key overlap).
     ///
     /// If either `self` or `other` uses the compact v2 64-bit representation,
-    /// `self` is upgraded in-place to compact v2 so v2 entries are never dropped.
-    pub fn merge_from(&mut self, other: &WinningBook) {
-        self.vct_max_depth = self.vct_max_depth.max(other.vct_max_depth);
+    /// `self` is upgraded in-place to compact v2 after strictly verifying zero
+    /// 64-bit key collisions in any v1 book being folded.
+    pub fn merge_from(&mut self, other: &WinningBook) -> io::Result<()> {
         if !self.is_compact_v2() && !other.is_compact_v2() {
+            self.vct_max_depth = self.vct_max_depth.max(other.vct_max_depth);
             for (&k, &v) in &other.entries {
                 self.entries.entry(k).or_insert(v);
             }
-            return;
+            return Ok(());
         }
-        if !self.is_compact_v2() {
-            let pairs = self.sorted_compact_pairs();
-            self.entries.clear();
-            self.compact_keys = pairs.iter().map(|&(k, _)| k).collect();
-            self.compact_moves = pairs.iter().map(|&(_, mv)| mv).collect();
-        }
-        let other_pairs = other.sorted_compact_pairs();
-        let mut merged_keys = Vec::with_capacity(self.compact_keys.len() + other_pairs.len());
-        let mut merged_moves = Vec::with_capacity(self.compact_keys.len() + other_pairs.len());
+        let self_pairs = self.sorted_compact_pairs()?;
+        let other_pairs = other.sorted_compact_pairs()?;
+        let mut merged_keys = Vec::with_capacity(self_pairs.len() + other_pairs.len());
+        let mut merged_moves = Vec::with_capacity(self_pairs.len() + other_pairs.len());
         let (mut i, mut j) = (0_usize, 0_usize);
-        while i < self.compact_keys.len() && j < other_pairs.len() {
-            let ak = self.compact_keys[i];
+        while i < self_pairs.len() && j < other_pairs.len() {
+            let (ak, am) = self_pairs[i];
             let (bk, bm) = other_pairs[j];
             if ak < bk {
                 merged_keys.push(ak);
-                merged_moves.push(self.compact_moves[i]);
+                merged_moves.push(am);
                 i += 1;
             } else if bk < ak {
                 merged_keys.push(bk);
@@ -308,14 +358,14 @@ impl WinningBook {
                 j += 1;
             } else {
                 merged_keys.push(ak);
-                merged_moves.push(self.compact_moves[i]);
+                merged_moves.push(am);
                 i += 1;
                 j += 1;
             }
         }
-        while i < self.compact_keys.len() {
-            merged_keys.push(self.compact_keys[i]);
-            merged_moves.push(self.compact_moves[i]);
+        while i < self_pairs.len() {
+            merged_keys.push(self_pairs[i].0);
+            merged_moves.push(self_pairs[i].1);
             i += 1;
         }
         while j < other_pairs.len() {
@@ -323,8 +373,11 @@ impl WinningBook {
             merged_moves.push(other_pairs[j].1);
             j += 1;
         }
+        self.vct_max_depth = self.vct_max_depth.max(other.vct_max_depth);
+        self.entries.clear();
         self.compact_keys = merged_keys;
         self.compact_moves = merged_moves;
+        Ok(())
     }
 
     pub fn save_to_file(&self, path: &Path) -> io::Result<()> {
@@ -547,12 +600,31 @@ mod tests {
         }
     }
 
+    fn book_with_all_move2_replies() -> WinningBook {
+        let mut b = WinningBook::new(5);
+        b.insert_empty_board_center();
+        for w2 in crate::freestyle_solver::symmetry::unique_white_move2_orbits() {
+            let mut fb = FastBoard::new(
+                RuleSet::Freestyle,
+                crate::fast_engine::board::CandRange::Square3Line4,
+            );
+            fb.play(CENTER_POS);
+            fb.play(w2);
+            let m3 = (0..BOARD_AREA)
+                .find(|&p| fb.is_empty(p))
+                .expect("empty cell for move 3");
+            let (ckey, csym) = canonical_key_from_board(&fb);
+            b.insert_oriented(ckey, csym, m3);
+        }
+        b
+    }
+
     #[test]
     fn merge_from_preserves_compact_v2_entries_and_saves() {
-        let mut b1 = WinningBook::new(5);
-        b1.insert_empty_board_center();
+        let mut b1 = book_with_all_move2_replies();
         let k_extra1 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
         b1.insert_canonical(k_extra1, 42);
+        let expected_len = b1.len();
 
         let v2_path = std::env::temp_dir().join("rg_v2_merge_input.book");
         let out_path = std::env::temp_dir().join("rg_v2_merge_output.book");
@@ -562,8 +634,8 @@ mod tests {
 
         // Single-input merge into an empty WinningBook (repro of `freestyle_solve --merge <v2>`).
         let mut merged = WinningBook::new(5);
-        merged.merge_from(&reloaded_v2);
-        assert_eq!(merged.len(), 2);
+        merged.merge_from(&reloaded_v2).expect("merge v2");
+        assert_eq!(merged.len(), expected_len);
         assert!(merged.is_compact_v2());
         assert!(merged.is_usable_from_empty_board());
 
@@ -572,9 +644,9 @@ mod tests {
         b2.insert_canonical(k_extra1, 99);
         let k_extra2 = 0xffff_0000_1111_2222_3333_4444_5555_6666;
         b2.insert_canonical(k_extra2, 200);
-        merged.merge_from(&b2);
+        merged.merge_from(&b2).expect("merge v1 overlap into v2");
 
-        assert_eq!(merged.len(), 3);
+        assert_eq!(merged.len(), expected_len + 1);
         assert_eq!(merged.vct_max_depth, 6);
         assert_eq!(merged.lookup_oriented(k_extra1, 0), Some(42));
         assert_eq!(merged.lookup_oriented(k_extra2, 0), Some(200));
@@ -583,14 +655,14 @@ mod tests {
         merged.save_to_file(&out_path).expect("save merged");
         let reloaded_merged = WinningBook::load_from_file(&out_path).expect("reload merged");
         let _ = std::fs::remove_file(&out_path);
-        assert_eq!(reloaded_merged.len(), 3);
+        assert_eq!(reloaded_merged.len(), expected_len + 1);
         assert!(reloaded_merged.is_usable_from_empty_board());
         assert_eq!(reloaded_merged.lookup_oriented(k_extra1, 0), Some(42));
         assert_eq!(reloaded_merged.lookup_oriented(k_extra2, 0), Some(200));
     }
 
     #[test]
-    fn empty_and_openingless_books_are_not_usable_from_empty_board() {
+    fn center_only_or_partial_move2_book_is_not_usable_from_empty_board() {
         let empty_v1 = WinningBook::new(5);
         assert!(!empty_v1.is_usable_from_empty_board());
 
@@ -605,7 +677,61 @@ mod tests {
         openingless.insert_canonical(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210, 42);
         assert!(!openingless.is_usable_from_empty_board());
 
-        openingless.insert_empty_board_center();
-        assert!(openingless.is_usable_from_empty_board());
+        // Center-only book missing move-3 responses must be rejected.
+        let mut center_only = WinningBook::new(5);
+        center_only.insert_empty_board_center();
+        assert!(!center_only.is_usable_from_empty_board());
+
+        // Missing even one White move-2 orbit (e.g. A1 = 0) must be rejected.
+        let mut partial = WinningBook::new(5);
+        partial.insert_empty_board_center();
+        for w2 in crate::freestyle_solver::symmetry::unique_white_move2_orbits()
+            .into_iter()
+            .skip(1)
+        {
+            let mut fb = FastBoard::new(
+                RuleSet::Freestyle,
+                crate::fast_engine::board::CandRange::Square3Line4,
+            );
+            fb.play(CENTER_POS);
+            fb.play(w2);
+            let m3 = (0..BOARD_AREA).find(|&p| fb.is_empty(p)).unwrap();
+            let (ckey, csym) = canonical_key_from_board(&fb);
+            partial.insert_oriented(ckey, csym, m3);
+        }
+        assert!(!partial.is_usable_from_empty_board());
+
+        let complete = book_with_all_move2_replies();
+        assert!(complete.is_usable_from_empty_board());
+    }
+
+    #[test]
+    fn merge_from_rejects_v1_64bit_key_collision_when_mixing_with_v2() {
+        let mut v1_colliding = WinningBook::new(5);
+        let k_a: u128 = 0x0000_0000_0000_0001_0000_0000_0000_0000;
+        let k_b: u128 = 0x0000_0000_0000_0000_0000_0000_0000_0001;
+        assert_eq!(fold_key128_to_64(k_a), fold_key128_to_64(k_b));
+        v1_colliding.insert_canonical(k_a, 10);
+        v1_colliding.insert_canonical(k_b, 20);
+
+        let mut base = WinningBook::new(5);
+        base.insert_empty_board_center();
+        let tmp = std::env::temp_dir().join("rg_v2_collision_guard.book");
+        base.save_compact_v2(&tmp).expect("save v2");
+        let mut v2 = WinningBook::load_from_file(&tmp).expect("load v2");
+        let _ = std::fs::remove_file(&tmp);
+
+        let err = v2
+            .merge_from(&v1_colliding)
+            .expect_err("merging colliding v1 keys into v2 must error instead of dropping");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(v2.len(), 1);
+
+        let err_rev = v1_colliding
+            .merge_from(&v2)
+            .expect_err("merging v2 into colliding v1 must also error without mutating receiver");
+        assert_eq!(err_rev.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(v1_colliding.len(), 2);
+        assert!(!v1_colliding.is_compact_v2());
     }
 }

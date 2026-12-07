@@ -1338,7 +1338,8 @@ impl<'a> FreestyleDfpnSolver<'a> {
                             )
                             .is_ok()
                         {
-                            book.merge_from(&tmp_book);
+                            book.merge_from(&tmp_book)
+                                .map_err(|e| format!("book merge failed: {e}"))?;
                             covered_keys.insert(ckey);
                             covered = true;
                         }
@@ -1783,7 +1784,8 @@ pub fn verify_and_seal_winning_book(
     let mut patch_opt = Some(&mut patched);
     let rep = verify_winning_book_inner(initial_board, &base, &mut patch_opt, vct_cfg)?;
     let added = patched.len();
-    book.merge_from(&patched);
+    book.merge_from(&patched)
+        .map_err(|e| format!("book merge failed: {e}"))?;
     Ok((rep, added))
 }
 
@@ -1797,8 +1799,9 @@ fn verify_winning_book_inner(
     let start = Instant::now();
     let mut board = initial_board.clone();
     let mut sym = SymHashTracker::from_board(&board);
-    let mut vct = VctSolver::new(1 << 20);
+    let mut vct = VctSolver::new(1 << 21);
     let mut verified_black: FastHashSet<u128> = FastHashSet::default();
+    let mut vct_verified: FastHashSet<u128> = FastHashSet::default();
     let mut report = VerifyReport {
         unique_black_nodes: 0,
         book_hits: 0,
@@ -1819,9 +1822,11 @@ fn verify_winning_book_inner(
             vct_cfg,
             &mut vct,
             &mut verified_black,
+            &mut vct_verified,
             &mut report,
             &mut path,
             0,
+            false,
         )?;
     } else {
         verify_white(
@@ -1832,6 +1837,7 @@ fn verify_winning_book_inner(
             vct_cfg,
             &mut vct,
             &mut verified_black,
+            &mut vct_verified,
             &mut report,
             &mut path,
             0,
@@ -1852,23 +1858,27 @@ fn verify_black(
     vct_cfg: VctConfig,
     vct: &mut VctSolver,
     verified_black: &mut FastHashSet<u128>,
+    vct_verified: &mut FastHashSet<u128>,
     report: &mut VerifyReport,
     path: &mut Vec<usize>,
     ply: usize,
+    in_vct_follow: bool,
 ) -> Result<(), String> {
     if ply > report.max_ply {
         report.max_ply = ply;
     }
 
     let (canon_key, canon_sym) = sym.canonical();
-    if verified_black.contains(&canon_key) {
+    if verified_black.contains(&canon_key) || (in_vct_follow && vct_verified.contains(&canon_key)) {
         return Ok(());
     }
 
     // 1. Immediate five-in-a-row win.
     if board.p4_count(FE_BLACK, Pattern4::AFive) > 0 {
-        report.immediate_wins += 1;
-        verified_black.insert(canon_key);
+        if !in_vct_follow {
+            report.immediate_wins += 1;
+            verified_black.insert(canon_key);
+        }
         return Ok(());
     }
 
@@ -1876,12 +1886,14 @@ fn verify_black(
     if board.p4_count(FE_WHITE, Pattern4::AFive) == 0
         && board.p4_count(FE_BLACK, Pattern4::BFlex4) > 0
     {
-        report.immediate_wins += 1;
-        verified_black.insert(canon_key);
+        if !in_vct_follow {
+            report.immediate_wins += 1;
+            verified_black.insert(canon_key);
+        }
         return Ok(());
     }
 
-    // 3. Book lookup (or previously patched entry).
+    // 3. Book lookup (or previously patched entry) takes priority over VCT at runtime!
     let book_mv = book.lookup_oriented(canon_key, canon_sym).or_else(|| {
         patch_book
             .as_deref()
@@ -1907,6 +1919,7 @@ fn verify_black(
             vct_cfg,
             vct,
             verified_black,
+            vct_verified,
             report,
             path,
             ply + 1,
@@ -1919,11 +1932,48 @@ fn verify_black(
         return Ok(());
     }
 
-    // 4. Deterministic VCT leaf proof.
+    // 4. Deterministic VCT leaf proof: follow the actual runtime move and verify
+    //    every White defence in case a subsequent Black node hits a bad book entry!
     let out = vct.solve_vct_with_sym(board, sym, vct_cfg, false);
-    if out.winning_move.is_some() {
-        report.vct_leaf_wins += 1;
-        verified_black.insert(canon_key);
+    if let Some(mv) = out.winning_move {
+        if mv >= BOARD_AREA || !board.is_empty(mv) {
+            return Err(format!(
+                "VERIFY FAIL: illegal VCT move {} at path {:?}",
+                format_coord(mv),
+                format_path(path)
+            ));
+        }
+        if !in_vct_follow {
+            report.vct_leaf_wins += 1;
+        }
+        board.play(mv);
+        sym.play(FE_BLACK, mv);
+        path.push(mv);
+        let res = verify_white_after_vct(
+            board,
+            sym,
+            book,
+            patch_book,
+            vct_cfg,
+            vct,
+            verified_black,
+            vct_verified,
+            report,
+            path,
+            ply + 1,
+        );
+        path.pop();
+        sym.undo(FE_BLACK, mv);
+        board.undo();
+        res?;
+        if in_vct_follow {
+            if vct_verified.len() >= 2_000_000 {
+                vct_verified.clear();
+            }
+            vct_verified.insert(canon_key);
+        } else {
+            verified_black.insert(canon_key);
+        }
         return Ok(());
     }
 
@@ -1954,6 +2004,7 @@ fn verify_black(
                 vct_cfg,
                 vct,
                 verified_black,
+                vct_verified,
                 report,
                 path,
                 ply + 1,
@@ -1983,6 +2034,7 @@ fn verify_white(
     vct_cfg: VctConfig,
     vct: &mut VctSolver,
     verified_black: &mut FastHashSet<u128>,
+    vct_verified: &mut FastHashSet<u128>,
     report: &mut VerifyReport,
     path: &mut Vec<usize>,
     ply: usize,
@@ -2023,9 +2075,11 @@ fn verify_white(
             vct_cfg,
             vct,
             verified_black,
+            vct_verified,
             report,
             path,
             ply + 1,
+            false,
         );
         path.pop();
         sym.undo(FE_WHITE, block);
@@ -2062,9 +2116,11 @@ fn verify_white(
                 vct_cfg,
                 vct,
                 verified_black,
+                vct_verified,
                 report,
                 path,
                 ply + 1,
+                false,
             );
             path.pop();
             sym.undo(FE_WHITE, pos);
@@ -2074,6 +2130,113 @@ fn verify_white(
     }
 
     Ok(())
+}
+
+/// Verify all non-losing White defences after Black plays a VCT threat move so
+/// any subsequent book override inside the VCT tree is verified with runtime priority.
+#[allow(clippy::too_many_arguments)]
+fn verify_white_after_vct(
+    board: &mut FastBoard,
+    sym: &mut SymHashTracker,
+    book: &WinningBook,
+    patch_book: &mut Option<&mut WinningBook>,
+    vct_cfg: VctConfig,
+    vct: &mut VctSolver,
+    verified_black: &mut FastHashSet<u128>,
+    vct_verified: &mut FastHashSet<u128>,
+    report: &mut VerifyReport,
+    path: &mut Vec<usize>,
+    ply: usize,
+) -> Result<(), String> {
+    if board.moves_left() == 0 {
+        return Err(format!(
+            "VERIFY FAIL: board is full (draw) inside VCT continuation at path {:?}",
+            format_path(path)
+        ));
+    }
+    if board.p4_count(FE_WHITE, Pattern4::AFive) > 0 {
+        return Err(format!(
+            "VERIFY FAIL: White has immediate AFive after VCT move at path {:?}",
+            format_path(path)
+        ));
+    }
+    let black_fives = board.p4_count(FE_BLACK, Pattern4::AFive);
+    if black_fives >= 2 {
+        return Ok(());
+    }
+    if black_fives == 1 {
+        let block = find_p4_pos(board, FE_BLACK, Pattern4::AFive) as usize;
+        board.play(block);
+        sym.play(FE_WHITE, block);
+        path.push(block);
+        let res = verify_black(
+            board,
+            sym,
+            book,
+            patch_book,
+            vct_cfg,
+            vct,
+            verified_black,
+            vct_verified,
+            report,
+            path,
+            ply + 1,
+            true,
+        );
+        path.pop();
+        sym.undo(FE_WHITE, block);
+        board.undo();
+        return res;
+    }
+    if board.p4_count(FE_WHITE, Pattern4::BFlex4) > 0 {
+        return Err(format!(
+            "VERIFY FAIL: White has immediate BFlex4 after VCT move at path {:?}",
+            format_path(path)
+        ));
+    }
+    if board.p4_count(FE_BLACK, Pattern4::BFlex4) > 0 {
+        let mut defs = [0_u16; BOARD_AREA];
+        let def_len = generate_complete_flex4_defences(board, FE_BLACK, FE_WHITE, &mut defs);
+        for &mv in &defs[..def_len] {
+            let pos = mv as usize;
+            board.play(pos);
+            sym.play(FE_WHITE, pos);
+            path.push(pos);
+            let res = verify_black(
+                board,
+                sym,
+                book,
+                patch_book,
+                vct_cfg,
+                vct,
+                verified_black,
+                vct_verified,
+                report,
+                path,
+                ply + 1,
+                true,
+            );
+            path.pop();
+            sym.undo(FE_WHITE, pos);
+            board.undo();
+            res?;
+        }
+        return Ok(());
+    }
+
+    verify_white(
+        board,
+        sym,
+        book,
+        patch_book,
+        vct_cfg,
+        vct,
+        verified_black,
+        vct_verified,
+        report,
+        path,
+        ply,
+    )
 }
 
 fn format_path(path: &[usize]) -> Vec<String> {
@@ -2198,5 +2361,54 @@ mod tests {
             err.contains("full") || err.contains("draw"),
             "unexpected verifier error: {err}"
         );
+    }
+
+    #[test]
+    fn verify_winning_book_rejects_bad_book_override_inside_vct_continuation() {
+        let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
+        for coord in ["H8", "H9", "I9", "A1", "I7", "A3"] {
+            fb.play(parse_coord(coord).unwrap());
+        }
+
+        let cfg = VctConfig {
+            max_threats: 3,
+            max_attack_moves: 12,
+            node_limit: 20_000,
+        };
+
+        // Empty book relies purely on VCT and succeeds.
+        let clean_book = WinningBook::new(3);
+        verify_winning_book(&fb, &clean_book, cfg)
+            .expect("pure VCT position without book override should verify");
+
+        // Follow runtime VCT's first move and a White defence to reach a child Black node P1.
+        let mut probe_vct = VctSolver::new(1 << 16);
+        let mv1 = probe_vct
+            .solve_vct(&mut fb, cfg, false)
+            .winning_move
+            .expect("Huayue move 5 has VCT win");
+        let mut p1 = fb.clone();
+        p1.play(mv1);
+        let w1 = if p1.p4_count(FE_BLACK, Pattern4::AFive) == 1 {
+            find_p4_pos(&p1, FE_BLACK, Pattern4::AFive) as usize
+        } else {
+            let mut defs = [0_u16; BOARD_AREA];
+            let n = generate_complete_flex4_defences(&mut p1, FE_BLACK, FE_WHITE, &mut defs);
+            assert!(n > 0);
+            defs[0] as usize
+        };
+        p1.play(w1);
+        assert_eq!(p1.p4_count(FE_BLACK, Pattern4::AFive), 0);
+        assert_eq!(p1.p4_count(FE_BLACK, Pattern4::BFlex4), 0);
+
+        // Insert a terrible distant book move (14, 14) at P1 that breaks the VCT win!
+        let mut bad_book = WinningBook::new(3);
+        let (ckey, csym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&p1);
+        let losing_mv = parse_coord("O15").unwrap();
+        assert!(p1.is_empty(losing_mv));
+        bad_book.insert_oriented(ckey, csym, losing_mv);
+
+        verify_winning_book(&fb, &bad_book, cfg)
+            .expect_err("verifier must reject bad book override reached inside VCT continuation");
     }
 }

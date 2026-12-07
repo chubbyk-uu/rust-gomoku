@@ -2203,13 +2203,25 @@ mod tests {
         ));
         assert!(controller.snapshot().error.is_some());
 
-        // Attach a minimal book covering empty board -> H8 (7,7) and H8 + H9 -> I9 (8,8).
+        // Attach a minimal book covering empty board -> H8 (7,7), H8 + H9 -> I9 (8,8),
+        // and a legal reply for all remaining White move-2 orbits.
         let mut book = crate::freestyle_solver::WinningBook::new(5);
         book.insert_empty_board_center();
         let mut fb = crate::fast_engine::FastBoard::new(
             RuleSet::Freestyle,
             crate::fast_engine::CandRange::Square3Line4,
         );
+        for w2 in crate::freestyle_solver::symmetry::unique_white_move2_orbits() {
+            fb.reset(RuleSet::Freestyle);
+            fb.play(7 * BOARD_SIZE + 7);
+            fb.play(w2);
+            let m3 = (0..crate::constants::BOARD_AREA)
+                .find(|&p| fb.is_empty(p))
+                .unwrap();
+            let (ckey, csym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&fb);
+            book.insert_oriented(ckey, csym, m3);
+        }
+        fb.reset(RuleSet::Freestyle);
         fb.play(7 * BOARD_SIZE + 7);
         fb.play(8 * BOARD_SIZE + 7); // H9 = (7,8)
         let (ckey, csym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&fb);
@@ -2328,6 +2340,19 @@ mod tests {
         let mut openingless = crate::freestyle_solver::WinningBook::new(5);
         openingless.insert_canonical(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210, 42);
         controller.set_freestyle_book(Some(Arc::new(openingless)));
+        assert!(!controller.has_freestyle_book());
+        assert!(!controller.snapshot().params.freestyle_book_available);
+        assert!(!controller.new_game_with_clock(
+            WHITE,
+            RuleSet::Freestyle,
+            GameMode::VsEngine,
+            SearchClockMode::SolvedBlackWin,
+        ));
+
+        // A center-only book without move-3 coverage must also be rejected.
+        let mut center_only = crate::freestyle_solver::WinningBook::new(5);
+        center_only.insert_empty_board_center();
+        controller.set_freestyle_book(Some(Arc::new(center_only)));
         assert!(!controller.has_freestyle_book());
         assert!(!controller.snapshot().params.freestyle_book_available);
         assert!(!controller.new_game_with_clock(

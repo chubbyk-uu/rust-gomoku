@@ -829,15 +829,19 @@ impl GomocupProtocol {
         if self.board.winner() != 0 {
             return vec!["ERROR Board is terminal.".to_string()];
         }
-        if let Some(responses) = self.try_search_move_freestyle_book(cmd_start) {
+        let mut limits = self.current_search_limits();
+        let (book_resp, vct_nodes_used) = self.try_search_move_freestyle_book(cmd_start, limits);
+        if let Some(responses) = book_resp {
             return responses;
         }
+        if let Some(limit) = limits.node_limit.as_mut() {
+            *limit = limit.saturating_sub(vct_nodes_used as usize).max(1);
+        }
         if self.fast_nnue && self.config.runtime.use_nnue {
-            if let Some(responses) = self.try_search_move_fast_nnue(cmd_start) {
+            if let Some(responses) = self.try_search_move_fast_nnue(cmd_start, limits.node_limit) {
                 return responses;
             }
         }
-        let mut limits = self.current_search_limits();
         let expected_auto_bits = self.tt_bits.is_none().then(|| {
             let effective_threads = if limits.node_limit.is_some() {
                 1
@@ -1018,13 +1022,16 @@ impl GomocupProtocol {
     fn try_search_move_freestyle_book(
         &mut self,
         cmd_start: std::time::Instant,
-    ) -> Option<Vec<String>> {
+        limits: SearchLimits,
+    ) -> (Option<Vec<String>>, u64) {
         if self.config.rule_set != RuleSet::Freestyle || self.board.side_to_move() != BLACK {
-            return None;
+            return (None, 0);
         }
-        let book = self.freestyle_book.as_ref()?.clone();
+        let Some(book) = self.freestyle_book.as_ref().cloned() else {
+            return (None, 0);
+        };
         if book.is_empty() {
-            return None;
+            return (None, 0);
         }
         let mut fb = crate::fast_engine::board::FastBoard::new(
             RuleSet::Freestyle,
@@ -1033,21 +1040,26 @@ impl GomocupProtocol {
         for rec in self.board.move_history() {
             let pos = rec.move_ as usize;
             if pos >= BOARD_AREA || !fb.is_empty(pos) {
-                return None;
+                return (None, 0);
             }
             fb.play(pos);
         }
         if fb.side_to_move() != crate::fast_engine::pattern::FE_BLACK {
-            return None;
+            return (None, 0);
         }
-        let pos = if let Some(hit) = book.lookup_immediate_or_book_move(&fb) {
-            hit
+        let (chosen, vct_nodes_used) = if let Some(hit) = book.lookup_immediate_or_book_move(&fb) {
+            (Some(hit), 0)
         } else {
-            let limits = self.current_search_limits();
-            let vct_node_limit = limits.node_limit.map(|n| n as u64).unwrap_or(0);
-            if vct_node_limit == 1 {
-                return None;
-            }
+            let vct_node_limit = match limits.node_limit {
+                Some(total) => {
+                    let cap = (total / 2) as u64;
+                    if cap <= 1 {
+                        return (None, 0);
+                    }
+                    cap
+                }
+                None => 0,
+            };
             let deadline = limits.time_limit_ms.map(|budget_ms| {
                 let vct_budget_ms = if budget_ms < 50.0 {
                     budget_ms * 0.5
@@ -1057,7 +1069,7 @@ impl GomocupProtocol {
                 cmd_start + std::time::Duration::from_secs_f64(vct_budget_ms.max(0.0) / 1000.0)
             });
             if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                return None;
+                return (None, 0);
             }
             let tt_cap = if vct_node_limit > 0 {
                 (vct_node_limit as usize).min(1 << 16)
@@ -1065,17 +1077,29 @@ impl GomocupProtocol {
                 1 << 16
             };
             let mut vct = crate::freestyle_solver::vct::VctSolver::new(tt_cap);
-            book.choose_winning_move_with_budget(&mut fb, &mut vct, vct_node_limit, deadline)?
+            book.choose_winning_move_with_budget_nodes(&mut fb, &mut vct, vct_node_limit, deadline)
         };
-        let (x, y) = self.commit_searched_move(pos as Move)?;
+        let Some(pos) = chosen else {
+            return (None, vct_nodes_used);
+        };
+        let Some((x, y)) = self.commit_searched_move(pos as Move) else {
+            return (None, vct_nodes_used);
+        };
         let elapsed_ms = cmd_start.elapsed().as_secs_f64() * 1000.0;
-        Some(vec![
-            format!("MESSAGE freestyle_black_win elapsed_ms={elapsed_ms:.2}"),
-            format!("{x},{y}"),
-        ])
+        (
+            Some(vec![
+                format!("MESSAGE freestyle_black_win elapsed_ms={elapsed_ms:.2}"),
+                format!("{x},{y}"),
+            ]),
+            vct_nodes_used,
+        )
     }
 
-    fn try_search_move_fast_nnue(&mut self, cmd_start: std::time::Instant) -> Option<Vec<String>> {
+    fn try_search_move_fast_nnue(
+        &mut self,
+        cmd_start: std::time::Instant,
+        node_limit: Option<usize>,
+    ) -> Option<Vec<String>> {
         let dir = self.config.runtime.nnue_dir.as_deref()?;
         let rule = self.config.rule_set;
         let path = std::path::Path::new(dir);
@@ -1124,7 +1148,7 @@ impl GomocupProtocol {
             .filter(|&l| l < 50_000_000.0)
             .map(|l| (l - setup_ms).max(0.0).floor() as u64);
         let max_depth = self.default_limits.map(|l| l.max_depth).unwrap_or(99);
-        let num_threads = if self.node_limit.is_some() {
+        let num_threads = if node_limit.is_some() {
             1
         } else {
             self.config.runtime.threads
@@ -1132,7 +1156,7 @@ impl GomocupProtocol {
 
         let cfg = crate::fast_engine::FastSearchConfig {
             max_depth,
-            max_nodes: self.node_limit.map(|n| n as u64),
+            max_nodes: node_limit.map(|n| n as u64),
             time_limit_ms: turn_ms,
             time_left_ms: left_ms,
             num_threads,
@@ -1742,5 +1766,68 @@ mod tests {
                 "bounded fallback took too long ({elapsed_ms:.2}ms)"
             );
         }
+    }
+
+    #[test]
+    fn freestyle_book_vct_shares_max_node_budget_with_fallback_search() {
+        use crate::freestyle_solver::WinningBook;
+
+        let local_weights = std::path::Path::new("opponent/rapfi-networks/mix9svq");
+        if !local_weights.exists() {
+            return;
+        }
+        let mut book = WinningBook::new(5);
+        book.insert_empty_board_center();
+        let book = std::sync::Arc::new(book);
+
+        // Non-book Freestyle position where Black has forcing threats (so VCT runs
+        // and spends nodes) but does not win within 32 nodes, triggering fallback.
+        let mut p = GomocupProtocol::new(
+            None,
+            Some(SearchLimits {
+                max_depth: 18,
+                root_width: 40,
+                ..SearchLimits::default()
+            }),
+        );
+        p.freestyle_book = Some(book);
+        p.handle_line(&format!("INFO nnue_dir {}", local_weights.display()));
+        p.handle_line("INFO rule 0");
+        p.handle_line("INFO tt_bits 16");
+        p.handle_line("INFO max_node 64");
+        p.handle_line("INFO root_profile 1");
+        assert_eq!(p.handle_line("START 15"), vec!["OK"]);
+        p.handle_line("BOARD");
+        p.handle_line("7,7,1");
+        p.handle_line("6,6,2");
+        p.handle_line("8,8,1");
+        p.handle_line("10,10,2");
+        p.handle_line("9,9,1");
+        p.handle_line("9,11,2");
+        p.handle_line("7,8,1");
+        p.handle_line("7,6,2");
+        p.handle_line("7,9,1");
+        p.handle_line("7,10,2");
+        let resp = p.handle_line("DONE");
+        assert!(
+            !resp
+                .iter()
+                .any(|l| l.starts_with("MESSAGE freestyle_black_win ")),
+            "expected VCT abort & fallback within 32-node half-budget, got {resp:?}"
+        );
+        let msg = resp
+            .iter()
+            .find(|line| line.starts_with("MESSAGE fast_nnue "))
+            .expect("fast_nnue fallback message present");
+        let nodes: u64 = msg
+            .split_whitespace()
+            .find_map(|tok| tok.strip_prefix("nodes="))
+            .expect("nodes= field")
+            .parse()
+            .expect("numeric nodes");
+        assert!(
+            nodes <= 32,
+            "shared max_node=64 budget must cap fallback NNUE at <= 32 after 32 VCT nodes, got {nodes} ({msg})"
+        );
     }
 }
