@@ -19,7 +19,7 @@ use crate::fast_engine::movegen::find_p4_pos;
 use crate::fast_engine::pattern::{Pattern4, FE_BLACK, FE_WHITE};
 use crate::freestyle_solver::symmetry::{
     canonical_key_from_board, inverse_transform_pos, transform_pos, FastBuildHasher, FastHashMap,
-    SymHashTracker, CENTER_POS,
+    FastHashSet, SymHashTracker, CENTER_POS,
 };
 use crate::freestyle_solver::vct::{VctConfig, VctSolver};
 use crate::rules::RuleSet;
@@ -27,6 +27,117 @@ use crate::rules::RuleSet;
 const BOOK_MAGIC: &[u8; 8] = b"RGFWBOOK";
 const BOOK_VERSION_V1: u32 = 1;
 const BOOK_VERSION_V2: u32 = 2;
+
+/// SHA-256 digest of the official verified full-board 15x15 Freestyle Black-win book
+/// (`data/freestyle_black_win.book`, 1,173,674 entries).
+pub const OFFICIAL_BUNDLED_BOOK_SHA256: &str =
+    "d842fd3f8a22b07ca73c06d1634709bea32a729a5327535d47140855b930cc04";
+
+/// Compute lowercase hexadecimal FIPS 180-4 SHA-256 digest without external crates.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let process_block = |block: &[u8; 64], h: &mut [u32; 8]| {
+        let mut w = [0_u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    };
+
+    let mut chunks = data.chunks_exact(64);
+    for chunk in &mut chunks {
+        let block: &[u8; 64] = chunk.try_into().unwrap();
+        process_block(block, &mut h);
+    }
+    let rem = chunks.remainder();
+    let mut last = [0_u8; 64];
+    last[..rem.len()].copy_from_slice(rem);
+    last[rem.len()] = 0x80;
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    if rem.len() >= 56 {
+        process_block(&last, &mut h);
+        last = [0_u8; 64];
+    }
+    last[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    process_block(&last, &mut h);
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+/// Compute lowercase hexadecimal SHA-256 of a file on disk.
+pub fn sha256_file_hex(path: &Path) -> io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(sha256_hex(&bytes))
+}
+
+/// Return `true` if `path` matches the SHA-256 digest of the official verified
+/// full-board 15x15 Freestyle Black-win book.
+pub fn is_official_verified_book_file(path: &Path) -> io::Result<bool> {
+    Ok(sha256_file_hex(path)? == OFFICIAL_BUNDLED_BOOK_SHA256)
+}
 
 #[inline]
 pub fn fold_key128_to_64(k: u128) -> u64 {
@@ -116,8 +227,13 @@ impl WinningBook {
         !self.compact_keys.is_empty()
     }
 
-    /// Return `true` when the book contains an empty-board opening move AND
-    /// legal Black move-3 replies for every single White move-2 response (`224/224`).
+    /// Fast opening-completeness check: returns `true` when the book contains an
+    /// empty-board opening move AND legal Black move-3 replies for every single
+    /// White move-2 response (`224/224`).
+    ///
+    /// Note: this does NOT mathematically prove deep lines beyond ply 3; full
+    /// winning qualification requires offline `verify_winning_book` or matching
+    /// `is_official_verified_book_file`.
     pub fn is_usable_from_empty_board(&self) -> bool {
         if self.is_empty() {
             return false;
@@ -378,6 +494,45 @@ impl WinningBook {
         self.compact_keys = merged_keys;
         self.compact_moves = merged_moves;
         Ok(())
+    }
+
+    /// Check that across a list of books, no two distinct 128-bit keys from v1
+    /// books fold to the same 64-bit compact v2 key.
+    pub fn check_v1_cross_book_v2_collisions(books: &[&WinningBook]) -> io::Result<()> {
+        let mut unique_keys: FastHashSet<u128> = FastHashSet::default();
+        for b in books {
+            if !b.is_compact_v2() {
+                unique_keys.extend(b.entries.keys().copied());
+            }
+        }
+        let mut folded: Vec<u64> = unique_keys.into_iter().map(fold_key128_to_64).collect();
+        folded.sort_unstable();
+        for win in folded.windows(2) {
+            if win[0] == win[1] {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "64-bit key collision detected across v1 books during v2 merge: {:#x}",
+                        win[0]
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Merge `books` strictly in the caller's input order (earlier books take
+    /// precedence on overlapping keys) while checking for both intra-book and
+    /// cross-book v1 64-bit folding collisions whenever any compact v2 book is involved.
+    pub fn merge_books_in_order(vct_max_depth: u16, books: &[&WinningBook]) -> io::Result<Self> {
+        if books.iter().any(|b| b.is_compact_v2()) {
+            Self::check_v1_cross_book_v2_collisions(books)?;
+        }
+        let mut merged = Self::new(vct_max_depth);
+        for b in books {
+            merged.merge_from(b)?;
+        }
+        Ok(merged)
     }
 
     pub fn save_to_file(&self, path: &Path) -> io::Result<()> {
@@ -733,5 +888,63 @@ mod tests {
         assert_eq!(err_rev.kind(), io::ErrorKind::InvalidData);
         assert_eq!(v1_colliding.len(), 2);
         assert!(!v1_colliding.is_compact_v2());
+    }
+
+    #[test]
+    fn sha256_hex_matches_standard_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let bundled = Path::new("data/freestyle_black_win.book");
+        if bundled.is_file() {
+            assert!(
+                is_official_verified_book_file(bundled).unwrap(),
+                "bundled data/freestyle_black_win.book must match OFFICIAL_BUNDLED_BOOK_SHA256"
+            );
+        }
+    }
+
+    #[test]
+    fn merge_books_in_order_preserves_v2_before_v1_priority_and_detects_cross_file_collisions() {
+        let mut center_v1 = WinningBook::new(5);
+        center_v1.insert_empty_board_center();
+        let tmp = std::env::temp_dir().join("rg_v2_priority_test.book");
+        center_v1.save_compact_v2(&tmp).expect("save v2");
+        let center_v2 = WinningBook::load_from_file(&tmp).expect("load v2");
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut corner_v1 = WinningBook::new(5);
+        let empty = FastBoard::new(
+            RuleSet::Freestyle,
+            crate::fast_engine::board::CandRange::Square3Line4,
+        );
+        let (ekey, esym) = canonical_key_from_board(&empty);
+        corner_v1.insert_oriented(ekey, esym, 0); // A1
+
+        // v2 first, v1 second -> MUST keep v2's H8 opening!
+        let m_v2_first =
+            WinningBook::merge_books_in_order(5, &[&center_v2, &corner_v1]).expect("merge v2,v1");
+        assert_eq!(m_v2_first.lookup_board(&empty), Some(CENTER_POS));
+
+        // v1 first, v2 second -> MUST keep v1's A1 opening!
+        let m_v1_first =
+            WinningBook::merge_books_in_order(5, &[&corner_v1, &center_v2]).expect("merge v1,v2");
+        assert_eq!(m_v1_first.lookup_board(&empty), Some(0));
+
+        // Cross-file v1 collision when mixed with v2 must still error!
+        let mut v1_a = WinningBook::new(5);
+        let mut v1_b = WinningBook::new(5);
+        let k_a: u128 = 0x0000_0000_0000_0001_0000_0000_0000_0000;
+        let k_b: u128 = 0x0000_0000_0000_0000_0000_0000_0000_0001;
+        v1_a.insert_canonical(k_a, 10);
+        v1_b.insert_canonical(k_b, 20);
+        let err = WinningBook::merge_books_in_order(5, &[&center_v2, &v1_a, &v1_b])
+            .expect_err("cross-file v1 collision with v2 must error");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

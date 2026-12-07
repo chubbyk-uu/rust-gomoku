@@ -1269,32 +1269,32 @@ impl EngineSearchTask {
                 );
             }
             let mut vct = crate::freestyle_solver::vct::VctSolver::new(1 << 16);
-            let Some(pos) = book.choose_winning_move(&mut fb, &mut vct, 0) else {
-                return EngineSearchCompletion::failed_localized(
-                    self.generation,
-                    "必胜库未命中当前局面。",
-                    "Winning book missed the current position.",
-                );
-            };
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            return EngineSearchCompletion {
-                generation: self.generation,
-                outcome: EngineSearchOutcome::Completed {
-                    result: SearchResult {
-                        move_: pos as crate::types::Move,
-                        score: 30_000,
-                        depth: 0,
-                        nodes: 1,
+            if let Some(pos) = book.choose_winning_move(&mut fb, &mut vct, 0) {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                return EngineSearchCompletion {
+                    generation: self.generation,
+                    outcome: EngineSearchOutcome::Completed {
+                        result: SearchResult {
+                            move_: pos as crate::types::Move,
+                            score: 30_000,
+                            depth: 0,
+                            nodes: 1,
+                        },
+                        trace: None,
+                        elapsed_ms,
+                        used_nnue: false,
+                        estimate: None,
+                        tt: None,
+                        fast_searcher: self.fast_searcher,
+                        worker_pool: None,
                     },
-                    trace: None,
-                    elapsed_ms,
-                    used_nnue: false,
-                    estimate: None,
-                    tt: None,
-                    fast_searcher: self.fast_searcher,
-                    worker_pool: None,
-                },
-            };
+                };
+            }
+            // If an unverified/partial custom book misses midgame, fall back cleanly
+            // to the normal bounded engine search instead of stalling the game.
+            self.limits
+                .time_limit_ms
+                .get_or_insert(DEFAULT_TIME_LIMIT_MS as f64);
         }
 
         let nnue = crate::search::alphabeta::load_nnue_for_config(&self.config);
@@ -2361,5 +2361,63 @@ mod tests {
             GameMode::VsEngine,
             SearchClockMode::SolvedBlackWin,
         ));
+    }
+
+    #[test]
+    fn partial_move2_book_falls_back_cleanly_on_move4_miss_instead_of_stalling() {
+        let mut config = load_default_config();
+        config.runtime.use_nnue = false;
+        config.root_search.depth = 2;
+        config.root_search.wide = 6;
+        let mut controller = GameController::new(config);
+
+        let mut book = crate::freestyle_solver::WinningBook::new(5);
+        book.insert_empty_board_center();
+        let mut fb = crate::fast_engine::FastBoard::new(
+            RuleSet::Freestyle,
+            crate::fast_engine::CandRange::Square3Line4,
+        );
+        for w2 in crate::freestyle_solver::symmetry::unique_white_move2_orbits() {
+            fb.reset(RuleSet::Freestyle);
+            fb.play(7 * BOARD_SIZE + 7);
+            fb.play(w2);
+            let m3 = (0..crate::constants::BOARD_AREA)
+                .find(|&p| fb.is_empty(p))
+                .unwrap();
+            let (ckey, csym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&fb);
+            book.insert_oriented(ckey, csym, m3);
+        }
+        fb.reset(RuleSet::Freestyle);
+        fb.play(7 * BOARD_SIZE + 7);
+        fb.play(8 * BOARD_SIZE + 7);
+        let (ckey, csym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&fb);
+        book.insert_oriented(ckey, csym, 8 * BOARD_SIZE + 8);
+
+        controller.set_freestyle_book(Some(Arc::new(book)));
+        assert!(controller.new_game_with_clock(
+            WHITE,
+            RuleSet::Freestyle,
+            GameMode::VsEngine,
+            SearchClockMode::SolvedBlackWin,
+        ));
+
+        // Move 1 (AI): H8
+        let t1 = controller.prepare_engine_search().unwrap();
+        assert!(controller.commit_engine_search(t1.run_for_ui()));
+        // Move 2 (Human): H9 (7,8)
+        assert!(controller.play_human(7, 8));
+        // Move 3 (AI): I9 (8,8)
+        let t2 = controller.prepare_engine_search().unwrap();
+        assert!(controller.commit_engine_search(t2.run_for_ui()));
+        // Move 4 (Human): A1 (0,0) -> book misses on move 5, must fall back cleanly instead of stalling!
+        assert!(controller.play_human(0, 0));
+        let mut t3 = controller.prepare_engine_search().unwrap();
+        t3.limits.time_limit_ms = Some(50.0);
+        assert!(controller.commit_engine_search(t3.run_for_ui()));
+
+        let snap = controller.snapshot();
+        assert_eq!(snap.move_count, 5);
+        assert!(snap.error.is_none());
+        assert!(snap.can_play);
     }
 }

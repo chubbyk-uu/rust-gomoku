@@ -387,7 +387,6 @@ fn main() {
 
     if !merge_inputs.is_empty() {
         let out = out_path.expect("--merge requires --out <BOOK_PATH>");
-        let mut merged = WinningBook::new(cfg.seal_vct.max_threats as u16);
         let mut files = Vec::new();
         for inp in merge_inputs {
             if inp.is_dir() {
@@ -402,31 +401,21 @@ fn main() {
                 files.push(inp);
             }
         }
-        let mut v1_books = Vec::new();
-        let mut v2_books = Vec::new();
+        let mut loaded_books = Vec::with_capacity(files.len());
         for f in &files {
             let b = WinningBook::load_from_file(f)
                 .unwrap_or_else(|e| panic!("failed to load {}: {e}", f.display()));
-            if b.is_compact_v2() {
-                v2_books.push(b);
-            } else {
-                v1_books.push(b);
-            }
+            loaded_books.push(b);
         }
-        // Merge all v1 inputs first so cross-file 128-bit keys folding to the
-        // same 64-bit key are detected if later mixed with compact v2 inputs.
-        for b in &v1_books {
-            if let Err(err) = merged.merge_from(b) {
-                eprintln!("merge failed: {err}");
-                std::process::exit(1);
-            }
-        }
-        for b in &v2_books {
-            if let Err(err) = merged.merge_from(b) {
-                eprintln!("merge failed: {err}");
-                std::process::exit(1);
-            }
-        }
+        let book_refs: Vec<&WinningBook> = loaded_books.iter().collect();
+        let mut merged =
+            match WinningBook::merge_books_in_order(cfg.seal_vct.max_threats as u16, &book_refs) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("merge failed: {err}");
+                    std::process::exit(1);
+                }
+            };
         if add_center {
             merged.insert_empty_board_center();
         }

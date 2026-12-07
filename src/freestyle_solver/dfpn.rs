@@ -2410,5 +2410,17 @@ mod tests {
 
         verify_winning_book(&fb, &bad_book, cfg)
             .expect_err("verifier must reject bad book override reached inside VCT continuation");
+
+        // Every rotated/reflected orientation of the same board must also be rejected consistently.
+        for s in 1..8 {
+            let mut rot_fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
+            for coord in ["H8", "H9", "I9", "A1", "I7", "A3"] {
+                let p = parse_coord(coord).unwrap();
+                rot_fb.play(crate::freestyle_solver::symmetry::transform_pos(p, s));
+            }
+            verify_winning_book(&rot_fb, &bad_book, cfg).expect_err(
+                "verifier must reject bad book override across all D4 rotations/reflections",
+            );
+        }
     }
 }

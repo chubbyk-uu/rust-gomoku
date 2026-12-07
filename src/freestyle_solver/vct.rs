@@ -446,8 +446,9 @@ impl VctSolver {
         let def_has_open_three = board.p4_count(def, Pattern4::BFlex4) > 0;
         let allow_threes = rem_threats > 0 && !def_has_open_three;
 
-        // Gather candidate threat moves (fours first, then threes), sorted by tactical strength.
-        let mut moves: [(u16, u8); BOARD_AREA] = [(0, 0); BOARD_AREA];
+        // Gather candidate threat moves (fours first, then threes), sorted by tactical strength
+        // and canonical coordinate so cold VCT move selection is invariant under all 8 D4 symmetries.
+        let mut moves: [(u16, u8, u16); BOARD_AREA] = [(0, 0, 0); BOARD_AREA];
         let mut mlen = 0_usize;
 
         let cands = board.empty_candidates();
@@ -468,7 +469,7 @@ impl VctSolver {
                 } else {
                     continue;
                 };
-                moves[mlen] = (pos as u16, prio);
+                moves[mlen] = (pos as u16, prio, transform_pos(pos, canon_sym) as u16);
                 mlen += 1;
             }
         }
@@ -478,7 +479,7 @@ impl VctSolver {
             return None;
         }
 
-        moves[..mlen].sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        moves[..mlen].sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
 
         let mut or_hit_attack = false;
         for i in 0..mlen {
@@ -1070,5 +1071,42 @@ mod tests {
             "Huayue move 5 vs scattered White should have a quick Freestyle VCT win (nodes={})",
             res.nodes
         );
+    }
+
+    #[test]
+    fn vct_cold_move_selection_is_invariant_under_all_d4_symmetries() {
+        let base_moves = [(7, 7), (7, 8), (8, 8), (0, 0), (8, 6), (0, 2)];
+        let cfg = VctConfig {
+            max_threats: 3,
+            max_attack_moves: 12,
+            node_limit: 20_000,
+        };
+
+        let mut base_fb = board_from_xy(&base_moves);
+        let mut base_solver = VctSolver::new(1 << 16);
+        let base_mv = base_solver
+            .solve_vct(&mut base_fb, cfg, false)
+            .winning_move
+            .expect("base VCT win");
+
+        for sym in 0..8 {
+            let mut rot_fb = FastBoard::new(
+                RuleSet::Freestyle,
+                crate::fast_engine::board::CandRange::Square3Line4,
+            );
+            for &(x, y) in &base_moves {
+                rot_fb.play(transform_pos(y * BOARD_SIZE + x, sym));
+            }
+            let mut cold_solver = VctSolver::new(1 << 16);
+            let rot_mv = cold_solver
+                .solve_vct(&mut rot_fb, cfg, false)
+                .winning_move
+                .expect("rotated VCT win");
+            assert_eq!(
+                inverse_transform_pos(rot_mv, sym),
+                base_mv,
+                "cold VCT must select the symmetry-equivalent move for sym={sym}"
+            );
+        }
     }
 }

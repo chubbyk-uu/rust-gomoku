@@ -109,10 +109,15 @@ impl BridgeRegistry {
             .filter(|p| p.is_file())
             .or_else(|| rust_gomoku::freestyle_solver::resolve_default_freestyle_book_path(None));
         if let Some(book_path) = book_candidate {
-            if let Ok(book) = rust_gomoku::freestyle_solver::WinningBook::load_from_file(&book_path)
+            if rust_gomoku::freestyle_solver::is_official_verified_book_file(&book_path)
+                .unwrap_or(false)
             {
-                if book.is_usable_from_empty_board() {
-                    ctrl = ctrl.with_freestyle_book(Arc::new(book));
+                if let Ok(book) =
+                    rust_gomoku::freestyle_solver::WinningBook::load_from_file(&book_path)
+                {
+                    if book.is_usable_from_empty_board() {
+                        ctrl = ctrl.with_freestyle_book(Arc::new(book));
+                    }
                 }
             }
         }

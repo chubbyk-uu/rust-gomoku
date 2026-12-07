@@ -68,27 +68,44 @@ fn main() {
     }
     let mut controller = GameController::new_with_clock(config, initial_clock).with_nnue_history();
     if let Some(book_path) = resolve_default_freestyle_book_path(args.freestyle_book.as_deref()) {
-        match WinningBook::load_from_file(&book_path) {
-            Ok(book) if book.is_usable_from_empty_board() => {
-                eprintln!(
-                    "gomoku gui Freestyle Black-win book: {} ({} entries)",
-                    book_path.display(),
-                    book.len()
-                );
-                controller = controller.with_freestyle_book(Arc::new(book));
-            }
-            Ok(book) => {
-                eprintln!(
-                    "warning: ignoring unusable Freestyle Black-win book {} ({} entries, missing empty-board move)",
-                    book_path.display(),
-                    book.len()
-                );
-            }
-            Err(err) => {
-                eprintln!(
-                    "warning: failed to load Freestyle Black-win book {}: {err}",
-                    book_path.display()
-                );
+        let allow_unverified = std::env::var("RUST_GOMOKU_ALLOW_UNVERIFIED_BOOK")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let is_verified = rust_gomoku::freestyle_solver::is_official_verified_book_file(&book_path)
+            .unwrap_or(false);
+        if !is_verified && !allow_unverified {
+            eprintln!(
+                "warning: ignoring unverified Freestyle Black-win book {} (SHA-256 does not match the official proven book; set RUST_GOMOKU_ALLOW_UNVERIFIED_BOOK=1 to override)",
+                book_path.display()
+            );
+        } else {
+            match WinningBook::load_from_file(&book_path) {
+                Ok(book) if book.is_usable_from_empty_board() => {
+                    eprintln!(
+                        "gomoku gui Freestyle Black-win book: {} ({} entries{})",
+                        book_path.display(),
+                        book.len(),
+                        if is_verified {
+                            ", verified"
+                        } else {
+                            ", UNVERIFIED custom"
+                        }
+                    );
+                    controller = controller.with_freestyle_book(Arc::new(book));
+                }
+                Ok(book) => {
+                    eprintln!(
+                        "warning: ignoring unusable Freestyle Black-win book {} ({} entries, incomplete opening coverage)",
+                        book_path.display(),
+                        book.len()
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "warning: failed to load Freestyle Black-win book {}: {err}",
+                        book_path.display()
+                    );
+                }
             }
         }
     }
