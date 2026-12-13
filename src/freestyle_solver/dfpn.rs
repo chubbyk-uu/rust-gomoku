@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use crate::constants::{BLACK, BOARD_AREA, BOARD_SIZE, WHITE};
-use crate::fast_engine::board::{Bitboard225, FastBoard, NONE_MOVE};
+use crate::fast_engine::board::{step_pos, Bitboard225, FastBoard, NONE_MOVE};
 use crate::fast_engine::movegen::find_p4_pos;
 use crate::fast_engine::pattern::{Pattern4, FE_BLACK, FE_WHITE};
 use crate::freestyle_solver::symmetry::{
@@ -14,7 +14,8 @@ use crate::freestyle_solver::symmetry::{
     SymHashTracker,
 };
 use crate::freestyle_solver::vct::{
-    generate_complete_flex4_defences, mark_line_neighborhood, or_bitboard, VctConfig, VctSolver,
+    generate_complete_flex4_defences, mark_line_neighborhood, or_bitboard, VctConfig, VctOutcome,
+    VctSolver,
 };
 use crate::freestyle_solver::WinningBook;
 use crate::nnue::Mix9svqEvaluator;
@@ -101,9 +102,35 @@ impl Default for DfpnConfig {
     }
 }
 
-/// Outcome of a DFPN proof attempt.
-#[derive(Clone, Debug)]
+// FastBoard tracks threats on empty cells, not wins already on the board.
+// Check imported positions once, outside the recursive solver and verifier.
+fn check_start(board: &FastBoard) -> Result<(), String> {
+    if board.rule() != RuleSet::Freestyle {
+        return Err("expected Freestyle rules".into());
+    }
+    if board.moves_left() == 0 {
+        return Err("game over: full board".into());
+    }
+    for pos in 0..BOARD_AREA {
+        if board.is_empty(pos) {
+            continue;
+        }
+        let stone = board.cell_bits(pos);
+        if (0..4).any(|dir| {
+            (1..=4).all(|step| {
+                step_pos(pos, dir, step).is_some_and(|next| board.cell_bits(next) == stone)
+            })
+        }) {
+            return Err("game over: five already on board".into());
+        }
+    }
+    Ok(())
+}
+
+/// Outcome of a DFPN proof attempt. If neither flag is set the result is unknown.
+#[derive(Clone, Debug, Default)]
 pub struct DfpnResult {
+    pub invalid_position: Option<String>,
     pub proven: bool,
     pub disproven: bool,
     pub aborted: bool,
@@ -136,6 +163,7 @@ pub struct FreestyleDfpnSolver<'a> {
     seal_rescues: u64,
     start_time: Instant,
     aborted: bool,
+    incomplete: bool,
 }
 
 impl<'a> FreestyleDfpnSolver<'a> {
@@ -155,6 +183,7 @@ impl<'a> FreestyleDfpnSolver<'a> {
             seal_rescues: 0,
             start_time: Instant::now(),
             aborted: false,
+            incomplete: false,
         }
     }
 
@@ -162,12 +191,41 @@ impl<'a> FreestyleDfpnSolver<'a> {
         self.tt.len()
     }
 
-    /// Attempt to prove that Black (`FE_BLACK`) has a 100% forced win from `board`.
-    /// `board.side_to_move()` must be `FE_BLACK`.
-    pub fn prove(&mut self, board: &mut FastBoard) -> DfpnResult {
-        assert_eq!(board.rule(), RuleSet::Freestyle);
-        assert_eq!(board.side_to_move(), FE_BLACK);
+    fn check_root(&self, board: &FastBoard, side: usize) -> Result<(), String> {
+        check_start(board)?;
+        if board.side_to_move() != side {
+            return Err("wrong side to move for this proof".into());
+        }
+        if self
+            .cfg
+            .force_root_move
+            .is_some_and(|mv| mv >= BOARD_AREA || !board.is_empty(mv))
+        {
+            return Err("invalid or occupied forced move".into());
+        }
+        Ok(())
+    }
 
+    fn counted_vct(
+        &mut self,
+        board: &mut FastBoard,
+        sym: &mut SymHashTracker,
+        cfg: VctConfig,
+        collect: bool,
+    ) -> VctOutcome {
+        let out = self.vct.solve_vct_with_sym(board, sym, cfg, collect);
+        self.vct_calls += 1;
+        self.vct_wins += u64::from(out.winning_move.is_some());
+        out
+    }
+
+    fn reset_attempt(&mut self) {
+        // Restricted roots and horizon cutoffs are local to one attempt.
+        self.tt.clear();
+        self.or_cands.clear();
+        self.and_cands.clear();
+        self.extra_defences.clear();
+        self.incomplete = false;
         self.start_time = Instant::now();
         self.dfpn_nodes = 0;
         self.vct_calls = 0;
@@ -175,7 +233,18 @@ impl<'a> FreestyleDfpnSolver<'a> {
         self.seal_checks = 0;
         self.seal_rescues = 0;
         self.aborted = false;
+    }
 
+    /// Attempt to prove that Black (`FE_BLACK`) has a 100% forced win from `board`.
+    /// `board.side_to_move()` must be `FE_BLACK`.
+    pub fn prove(&mut self, board: &mut FastBoard) -> DfpnResult {
+        self.reset_attempt();
+        if let Err(reason) = self.check_root(board, FE_BLACK) {
+            return DfpnResult {
+                invalid_position: Some(reason),
+                ..Default::default()
+            };
+        }
         if let Some(ev) = self.evaluator.as_deref_mut() {
             sync_evaluator_from_fast_board(ev, board);
         }
@@ -186,7 +255,9 @@ impl<'a> FreestyleDfpnSolver<'a> {
         let (root_key, root_sym) = sym.canonical();
         let entry = self.tt.get(&root_key).copied().unwrap_or_default();
         let proven = entry.pn == 0 && entry.dn == INF;
-        let disproven = entry.pn == INF && entry.dn == 0;
+        // Internal dn=0 also prunes bounded failures. Only publish a negative
+        // result if the attempt used no speculative exclusions or horizon cuts.
+        let disproven = !self.incomplete && !self.aborted && entry.pn == INF && entry.dn == 0;
         let best_move = if proven && (entry.best_move as usize) < BOARD_AREA {
             Some(inverse_transform_pos(entry.best_move as usize, root_sym))
         } else {
@@ -194,6 +265,7 @@ impl<'a> FreestyleDfpnSolver<'a> {
         };
 
         DfpnResult {
+            invalid_position: None,
             proven,
             disproven,
             aborted: self.aborted,
@@ -217,14 +289,41 @@ impl<'a> FreestyleDfpnSolver<'a> {
         board: &mut FastBoard,
         book_vct: VctConfig,
     ) -> Result<WinningBook, String> {
-        assert_eq!(board.rule(), RuleSet::Freestyle);
-        assert_eq!(board.side_to_move(), FE_BLACK);
-
+        self.check_root(board, FE_BLACK)?;
         let mut book = WinningBook::new(book_vct.max_threats as u16);
         let mut sym = SymHashTracker::from_board(board);
         let mut visited_black = FastHashSet::default();
         let mut vct_checker = VctSolver::new(1 << 20);
         let mut cold_vct = VctSolver::new(1 << 14);
+
+        // A constrained proof must materialize the requested move even if
+        // an unrelated tactical shortcut would normally omit the root.
+        if let Some(mv) = self.cfg.force_root_move {
+            let (key, orientation) = sym.canonical();
+            if !self.tt.get(&key).is_some_and(|entry| {
+                entry.pn == 0 && entry.best_move as usize == transform_pos(mv, orientation)
+            }) {
+                return Err("forced root move has no proof".into());
+            }
+            book.insert_oriented(key, orientation, mv);
+            if board.pattern4(mv, FE_BLACK) != Pattern4::AFive {
+                board.play(mv);
+                sym.play(FE_BLACK, mv);
+                let result = self.extract_white(
+                    board,
+                    &mut sym,
+                    book_vct,
+                    &mut vct_checker,
+                    &mut cold_vct,
+                    &mut book,
+                    &mut visited_black,
+                );
+                sym.undo(FE_BLACK, mv);
+                board.undo();
+                result?;
+            }
+            return Ok(book);
+        }
 
         self.extract_black(
             board,
@@ -501,7 +600,11 @@ impl<'a> FreestyleDfpnSolver<'a> {
 
         // === Terminal & fast VCT checks ===
         if side == FE_BLACK {
-            if let Some(win_mv) = self.check_black_immediate_or_vct(board, sym) {
+            let win = match self.cfg.force_root_move.filter(|_| ply == 0) {
+                Some(mv) => (board.pattern4(mv, FE_BLACK) == Pattern4::AFive).then_some(mv),
+                None => self.check_black_immediate_or_vct(board, sym),
+            };
+            if let Some(win_mv) = win {
                 let cmv = transform_pos(win_mv, canon_sym) as u8;
                 self.tt.insert(
                     canon_key,
@@ -519,6 +622,7 @@ impl<'a> FreestyleDfpnSolver<'a> {
                 return;
             }
             if ply >= self.cfg.max_ply {
+                self.incomplete = true;
                 self.store_disproven(canon_key);
                 return;
             }
@@ -546,6 +650,7 @@ impl<'a> FreestyleDfpnSolver<'a> {
                 return;
             }
             if board.moves_left() == 0 || ply >= self.cfg.max_ply {
+                self.incomplete |= board.moves_left() != 0;
                 self.store_disproven(canon_key);
                 return;
             }
@@ -553,27 +658,14 @@ impl<'a> FreestyleDfpnSolver<'a> {
 
         // === Generate / fetch children for this node ===
         let (children, needs_full_seal) = if side == FE_BLACK {
-            if ply == 0 {
-                if let Some(fm) = self.cfg.force_root_move {
-                    if fm < BOARD_AREA && board.is_empty(fm) {
-                        (vec![fm as u16], false)
-                    } else {
-                        (
-                            self.get_or_children(board, sym, canon_key, canon_sym),
-                            false,
-                        )
-                    }
-                } else {
-                    (
-                        self.get_or_children(board, sym, canon_key, canon_sym),
-                        false,
-                    )
-                }
+            if let Some(mv) = self.cfg.force_root_move.filter(|_| ply == 0) {
+                (vec![mv as u16], false)
             } else {
-                (
-                    self.get_or_children(board, sym, canon_key, canon_sym),
-                    false,
-                )
+                let moves = self.get_or_children(board, sym, canon_key, canon_sym);
+                // A unique mandatory five-block is exhaustive for proof purposes.
+                self.incomplete |= moves.len() < board.moves_left()
+                    && board.p4_count(FE_WHITE, Pattern4::AFive) == 0;
+                (moves, false)
             }
         } else {
             self.get_and_children(board, sym, canon_key, canon_sym)
@@ -815,15 +907,8 @@ impl<'a> FreestyleDfpnSolver<'a> {
                 return Some(pos);
             }
         }
-        self.vct_calls += 1;
-        let out = self
-            .vct
-            .solve_vct_with_sym(board, sym, self.cfg.leaf_vct, false);
-        if let Some(mv) = out.winning_move {
-            self.vct_wins += 1;
-            return Some(mv);
-        }
-        None
+        self.counted_vct(board, sym, self.cfg.leaf_vct, false)
+            .winning_move
     }
 
     /// Generate (or retrieve cached) ordered Black OR-node candidate moves
@@ -979,14 +1064,12 @@ impl<'a> FreestyleDfpnSolver<'a> {
         };
         board.play_pass();
         sym.play_pass();
-        self.vct_calls += 1;
-        let pass_vct = self.vct.solve_vct_with_sym(board, sym, fast_pass_cfg, true);
+        let pass_vct = self.counted_vct(board, sym, fast_pass_cfg, true);
         sym.undo_pass();
         board.undo();
 
         let mut list = Vec::with_capacity(64);
         if pass_vct.winning_move.is_some() {
-            self.vct_wins += 1;
             let rel = pass_vct.relevant_cells;
             let empties = *board.empty_cells();
             for w_idx in 0..4 {
@@ -1043,9 +1126,8 @@ impl<'a> FreestyleDfpnSolver<'a> {
                 );
                 true
             } else {
-                let out = self.vct.solve_vct_with_sym(board, sym, fast_vcf_cfg, false);
+                let out = self.counted_vct(board, sym, fast_vcf_cfg, false);
                 if let Some(win_mv) = out.winning_move {
-                    self.vct_wins += 1;
                     let cmv = transform_pos(win_mv, csym) as u8;
                     self.tt.insert(
                         ckey,
@@ -1145,10 +1227,8 @@ impl<'a> FreestyleDfpnSolver<'a> {
         // Skipping `seal_vct` on unproven cells only moves them to `missed` (100% sound!).
         board.play_pass();
         sym.play_pass();
-        self.vct_calls += 1;
         let pass_has_vct = self
-            .vct
-            .solve_vct_with_sym(board, sym, self.cfg.seal_vct, false)
+            .counted_vct(board, sym, self.cfg.seal_vct, false)
             .winning_move
             .is_some();
         sym.undo_pass();
@@ -1178,12 +1258,8 @@ impl<'a> FreestyleDfpnSolver<'a> {
                 {
                     true
                 } else if pass_has_vct {
-                    self.vct_calls += 1;
-                    let out = self
-                        .vct
-                        .solve_vct_with_sym(board, sym, self.cfg.seal_vct, false);
+                    let out = self.counted_vct(board, sym, self.cfg.seal_vct, false);
                     if let Some(win_mv) = out.winning_move {
-                        self.vct_wins += 1;
                         let cmv = transform_pos(win_mv, csym) as u8;
                         self.tt.insert(
                             ckey,
@@ -1246,17 +1322,8 @@ impl<'a> FreestyleDfpnSolver<'a> {
         board: &mut FastBoard,
         book_vct: VctConfig,
     ) -> Result<(WinningBook, Vec<usize>), String> {
-        assert_eq!(board.rule(), RuleSet::Freestyle);
-        assert_eq!(board.side_to_move(), FE_WHITE);
-
-        self.start_time = Instant::now();
-        self.dfpn_nodes = 0;
-        self.vct_calls = 0;
-        self.vct_wins = 0;
-        self.seal_checks = 0;
-        self.seal_rescues = 0;
-        self.aborted = false;
-
+        self.reset_attempt();
+        self.check_root(board, FE_WHITE)?;
         if let Some(ev) = self.evaluator.as_deref_mut() {
             sync_evaluator_from_fast_board(ev, board);
         }
@@ -1460,9 +1527,7 @@ impl<'a> FreestyleDfpnSolver<'a> {
                 return Some(PassTemplate::VctLeaf);
             }
         }
-        let out = self
-            .vct
-            .solve_vct_with_sym(board, sym, self.cfg.seal_vct, true);
+        let out = self.counted_vct(board, sym, self.cfg.seal_vct, true);
         if out.winning_move.is_some() {
             or_bitboard(danger_zone, &out.relevant_cells);
             return Some(PassTemplate::VctLeaf);
@@ -1537,9 +1602,7 @@ impl<'a> FreestyleDfpnSolver<'a> {
                         board.undo();
                         continue;
                     }
-                    let vout = self
-                        .vct
-                        .solve_vct_with_sym(board, sym, self.cfg.seal_vct, true);
+                    let vout = self.counted_vct(board, sym, self.cfg.seal_vct, true);
                     if vout.winning_move.is_some() {
                         or_bitboard(danger_zone, &vout.relevant_cells);
                         sym.undo(FE_WHITE, wpos);
@@ -1795,7 +1858,7 @@ fn verify_winning_book_inner(
     patch_book: &mut Option<&mut WinningBook>,
     vct_cfg: VctConfig,
 ) -> Result<VerifyReport, String> {
-    assert_eq!(initial_board.rule(), RuleSet::Freestyle);
+    check_start(initial_board)?;
     let start = Instant::now();
     let mut board = initial_board.clone();
     let mut sym = SymHashTracker::from_board(&board);
@@ -1873,8 +1936,10 @@ fn verify_black(
         return Ok(());
     }
 
+    // Verify an explicit root choice even when a different move wins instantly.
+    let explicit_root = ply == 0 && book.lookup_oriented(canon_key, canon_sym).is_some();
     // 1. Immediate five-in-a-row win.
-    if board.p4_count(FE_BLACK, Pattern4::AFive) > 0 {
+    if !explicit_root && board.p4_count(FE_BLACK, Pattern4::AFive) > 0 {
         if !in_vct_follow {
             report.immediate_wins += 1;
             verified_black.insert(canon_key);
@@ -1883,7 +1948,8 @@ fn verify_black(
     }
 
     // 2. Immediate open-four win (when White has no AFive).
-    if board.p4_count(FE_WHITE, Pattern4::AFive) == 0
+    if !explicit_root
+        && board.p4_count(FE_WHITE, Pattern4::AFive) == 0
         && board.p4_count(FE_BLACK, Pattern4::BFlex4) > 0
     {
         if !in_vct_follow {
@@ -1908,6 +1974,11 @@ fn verify_black(
             ));
         }
         report.book_hits += 1;
+        if board.pattern4(mv, FE_BLACK) == Pattern4::AFive {
+            report.immediate_wins += 1;
+            verified_black.insert(canon_key);
+            return Ok(());
+        }
         board.play(mv);
         sym.play(FE_BLACK, mv);
         path.push(mv);
@@ -2250,6 +2321,31 @@ mod tests {
     use crate::freestyle_solver::symmetry::parse_coord;
 
     #[test]
+    fn imported_terminal_positions_and_losing_explicit_roots_are_rejected() {
+        let mut board = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
+        for coord in ["H8", "A1", "I8", "B1", "J8", "C1", "K8", "D1"] {
+            board.play(parse_coord(coord).unwrap());
+        }
+        let mut book = WinningBook::new(5);
+        let (key, sym) = crate::freestyle_solver::symmetry::canonical_key_from_board(&board);
+        book.insert_oriented(key, sym, parse_coord("O15").unwrap());
+        let cfg = VctConfig::default();
+        assert!(verify_winning_book(&board, &book, cfg).is_err());
+        let mut solver = FreestyleDfpnSolver::new(DfpnConfig::default(), None);
+        assert!(solver.prove(&mut board).proven);
+        board.play(parse_coord("L8").unwrap());
+        assert!(solver.prove(&mut board).invalid_position.is_some());
+        assert!(solver.prove_pass_split(&mut board, cfg).is_err());
+        board.undo();
+        board.play(parse_coord("A3").unwrap());
+        board.play(parse_coord("E1").unwrap());
+        let result = solver.prove(&mut board);
+        assert!(result.invalid_position.is_some() && !result.proven && !result.disproven);
+        assert!(solver.extract_winning_book(&mut board, cfg).is_err());
+        assert!(verify_winning_book(&board, &book, cfg).is_err());
+    }
+
+    #[test]
     fn dfpn_proves_and_full_board_verifies_tactical_freestyle_position() {
         // Center triangle Black (H8, I9, I7) vs scattered White (A1, A3, A5):
         // Use a tiny `leaf_vct` (`max_threats=1`) so DFPN must actually expand
@@ -2282,6 +2378,7 @@ mod tests {
 
         let mut solver = FreestyleDfpnSolver::new(cfg, None);
         let res = solver.prove(&mut fb);
+        assert!(res.vct_wins <= res.vct_calls);
         assert!(
             res.proven,
             "expected Black forced win in Huayue H8-H9-I9-G9-G7-F6, got {res:?}"

@@ -144,46 +144,37 @@ pub fn fold_key128_to_64(k: u128) -> u64 {
     (k as u64) ^ ((k >> 64) as u64)
 }
 
-/// Resolve the default Freestyle Black-win book path from an explicit path,
-/// `RUST_GOMOKU_FREESTYLE_BOOK`, or standard relative locations.
-pub fn resolve_default_freestyle_book_path(explicit: Option<&str>) -> Option<PathBuf> {
-    if let Some(raw) = explicit.filter(|s| !s.trim().is_empty()) {
-        let p = PathBuf::from(raw);
-        if p.is_file() {
-            return Some(p);
+/// Explicit paths are authoritative. For automatic discovery, callers may
+/// continue to the next file if a candidate fails validation.
+pub fn freestyle_book_candidates(explicit: Option<&str>) -> Vec<PathBuf> {
+    if let Some(path) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return vec![PathBuf::from(path)];
+    }
+    if let Ok(value) = std::env::var("RUST_GOMOKU_FREESTYLE_BOOK") {
+        if !value.trim().is_empty() {
+            return vec![PathBuf::from(value.trim())];
         }
     }
-    if let Ok(env_val) = std::env::var("RUST_GOMOKU_FREESTYLE_BOOK") {
-        let trimmed = env_val.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    let rel_candidates = [
+    let names = [
         "freestyle_black_win.book",
         "data/freestyle_black_win.book",
         "opponent/freestyle-book/freestyle_black_win.book",
     ];
-    for rel in &rel_candidates {
-        let p = PathBuf::from(rel);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
+    let mut paths = names.map(PathBuf::from).to_vec();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for rel in &rel_candidates {
-                let p = dir.join(rel);
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
+            paths.extend(names.map(|name| dir.join(name)));
         }
     }
-    None
+    paths.retain(|path| path.is_file());
+    paths
+}
+
+/// Resolve the first existing path without checking its contents.
+pub fn resolve_default_freestyle_book_path(explicit: Option<&str>) -> Option<PathBuf> {
+    freestyle_book_candidates(explicit)
+        .into_iter()
+        .find(|p| p.is_file())
 }
 
 /// Compact winning strategy book mapping canonical Black-to-move position keys

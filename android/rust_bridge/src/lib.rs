@@ -103,22 +103,18 @@ impl BridgeRegistry {
             config.runtime.use_nnue = true;
         }
         let mut ctrl = GameController::new(config).with_nnue_history();
-        let book_candidate = nnue_dir
+        let bundled = nnue_dir
             .as_deref()
-            .map(|d| std::path::Path::new(d).join("freestyle_black_win.book"))
-            .filter(|p| p.is_file())
-            .or_else(|| rust_gomoku::freestyle_solver::resolve_default_freestyle_book_path(None));
-        if let Some(book_path) = book_candidate {
-            if rust_gomoku::freestyle_solver::is_official_verified_book_file(&book_path)
-                .unwrap_or(false)
-            {
-                if let Ok(book) =
-                    rust_gomoku::freestyle_solver::WinningBook::load_from_file(&book_path)
-                {
-                    if book.is_usable_from_empty_board() {
-                        ctrl = ctrl.with_freestyle_book(Arc::new(book));
-                    }
-                }
+            .map(|d| std::path::Path::new(d).join("freestyle_black_win.book"));
+        for path in
+            bundled
+                .into_iter()
+                .chain(rust_gomoku::freestyle_solver::freestyle_book_candidates(
+                    None,
+                ))
+        {
+            if ctrl.load_freestyle_book(&path, false).is_ok() {
+                break;
             }
         }
         let controller = Arc::new(Mutex::new(ctrl));

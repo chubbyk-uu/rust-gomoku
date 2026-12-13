@@ -53,6 +53,7 @@ pub struct GomocupProtocol {
     pub default_limits: Option<SearchLimits>,
     pub board: Board,
     pub board_mode: bool,
+    board_invalid: bool,
     pub board_lines: Vec<(usize, usize, i32)>,
     pub timeout_turn_ms: Option<f64>,
     pub time_left_ms: Option<f64>,
@@ -84,6 +85,7 @@ impl GomocupProtocol {
             default_limits: search_limits,
             board: Board::new(),
             board_mode: false,
+            board_invalid: false,
             board_lines: Vec::new(),
             timeout_turn_ms: None,
             time_left_ms: None,
@@ -112,26 +114,36 @@ impl GomocupProtocol {
         if self.board_mode {
             if raw.eq_ignore_ascii_case("DONE") {
                 self.board_mode = false;
+                if std::mem::take(&mut self.board_invalid) {
+                    // The error was already reported. Never search a partial BOARD.
+                    return Vec::new();
+                }
                 return self.handle_board_done();
             }
-            let parts: Vec<_> = raw.split(',').collect();
-            if parts.len() != 3 {
+            if self.board_invalid {
+                // Allow a controller to start over without sending DONE.
+                let command = raw.split_whitespace().next().unwrap_or_default();
+                if !["BOARD", "RESTART", "START", "RECTSTART", "END"]
+                    .iter()
+                    .any(|cmd| command.eq_ignore_ascii_case(cmd))
+                {
+                    return Vec::new();
+                }
+                self.board_mode = false;
+                self.board_invalid = false;
+            } else {
+                let mut fields = raw.split(',');
+                let mut number = || fields.next().and_then(parse_one::<i32>);
+                if let (Some(x), Some(y), Some(side @ (1 | 2))) = (number(), number(), number()) {
+                    if fields.next().is_none() && in_bounds_i32(x, y) {
+                        self.board_lines.push((x as usize, y as usize, side));
+                        return Vec::new();
+                    }
+                }
+                self.board_lines.clear();
+                self.board_invalid = true;
                 return vec!["ERROR Board format error.".to_string()];
             }
-            let Some(x) = parse_one::<i32>(parts[0]) else {
-                return vec!["ERROR Board format error.".to_string()];
-            };
-            let Some(y) = parse_one::<i32>(parts[1]) else {
-                return vec!["ERROR Board format error.".to_string()];
-            };
-            let Some(side) = parse_one::<i32>(parts[2]) else {
-                return vec!["ERROR Board format error.".to_string()];
-            };
-            if !in_bounds_i32(x, y) {
-                return vec!["ERROR Board format error.".to_string()];
-            }
-            self.board_lines.push((x as usize, y as usize, side));
-            return Vec::new();
         }
 
         let parts: Vec<_> = raw.split_whitespace().collect();
@@ -281,7 +293,7 @@ impl GomocupProtocol {
         let white_moves: Vec<_> = self
             .board_lines
             .iter()
-            .filter_map(|&(x, y, side)| (side != 1).then_some((x, y)))
+            .filter_map(|&(x, y, side)| (side == 2).then_some((x, y)))
             .collect();
 
         let (first_side_moves, second_side_moves) = if black_moves.len() == white_moves.len() {
@@ -1183,7 +1195,7 @@ impl GomocupProtocol {
                 "MESSAGE fast_nnue depth={} seldepth={} score={} nodes={} time={:.1}ms nps={} pv={}",
                 res.depth,
                 res.sel_depth,
-                res.score,
+                if res.score == crate::fast_engine::tt::VALUE_NONE { "none".to_string() } else { res.score.to_string() },
                 res.nodes,
                 res.elapsed_ms,
                 nps,
@@ -1578,6 +1590,14 @@ mod tests {
             nodes <= 32,
             "INFO max_node 32 must cap fast_nnue search, got {nodes} ({msg})"
         );
+
+        p.handle_line("RESTART");
+        p.handle_line("INFO max_node 1");
+        for line in ["BOARD", "7,7,1", "7,6,2", "8,6,1", "6,8,2"] {
+            p.handle_line(line);
+        }
+        let resp = p.handle_line("DONE");
+        assert!(resp.iter().any(|m| m.contains(" score=none ")), "{resp:?}");
     }
 
     #[test]

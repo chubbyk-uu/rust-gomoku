@@ -15,6 +15,8 @@ For search changes, compare representative fixed positions for both rules. Recor
 
 Use [`run_gomocup_match.py`](../scripts/run_gomocup_match.py) for full games. Archive both executables, their settings, weight identities, and the opening file or its hash. Use the same opening positions in both colors and keep the number of concurrent games fixed between runs. `--reuse-engine-state` preserves engine state within a game. The runner normally sends `RESTART` per move when this option is omitted.
 
+For a diagnostic run with Rust as engine A, add `--engine-a-info root_profile=1`. The runner stores each original `MESSAGE` in `games[].moves[].messages[].text` and parses native NNUE and Rapfi depth, score, reported PV, and timing when present. Rapfi's scaled node counts are approximate. A native `score=none` becomes JSON `null`.
+
 This is the Renju 1T setup for the [2026-11-28 benchmark](perf-log.md#2026-11-28--route-a-correctness-fixes-and-600-games). Set the four paths to the archived candidate build, its weight directory, the existing Rapfi directory, and the case file. The Rapfi working directory must contain its binary, weights, and configuration.
 
 ```bash

@@ -213,7 +213,7 @@ pub struct GameController {
     status: UiText,
     error: Option<UiText>,
     last_mark: Option<(usize, usize)>,
-    last_result: Option<(SearchResult, bool)>,
+    last_result: Option<(SearchResult, MoveSource)>,
     last_trace: Option<RootTrace>,
     last_search_ms: Option<f64>,
     nnue_history: Option<Vec<NnuePositionEstimate>>,
@@ -224,6 +224,7 @@ pub struct GameController {
     search_tt: Option<TranspositionTable>,
     fast_searcher: Option<Arc<crate::fast_engine::FastSearcher>>,
     freestyle_book: Option<Arc<crate::freestyle_solver::WinningBook>>,
+    freestyle_book_verified: bool,
     search_pool: Arc<Mutex<Option<SearchWorkerPool>>>,
 }
 
@@ -241,12 +242,19 @@ pub struct EngineSearchTask {
     record_nnue_history: bool,
 }
 
+#[derive(Clone, Copy)]
+enum MoveSource {
+    Book,
+    Nnue,
+    Classical,
+}
+
 enum EngineSearchOutcome {
     Completed {
         result: SearchResult,
         trace: Option<RootTrace>,
         elapsed_ms: f64,
-        used_nnue: bool,
+        source: MoveSource,
         estimate: Option<NnuePositionEstimate>,
         tt: Option<TranspositionTable>,
         fast_searcher: Option<Arc<crate::fast_engine::FastSearcher>>,
@@ -345,6 +353,7 @@ pub struct SearchResultSnapshot {
     pub nodes: usize,
     pub ms: Option<f64>,
     pub used_nnue: bool,
+    pub used_book: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -403,6 +412,7 @@ pub struct GameParamsSnapshot {
     pub use_nnue: bool,
     pub nnue_available: bool,
     pub freestyle_book_available: bool,
+    pub freestyle_book_verified: bool,
     pub depth: i32,
     pub width: usize,
     pub threads: usize,
@@ -447,17 +457,14 @@ impl GameController {
             search_tt: None,
             fast_searcher: None,
             freestyle_book: None,
+            freestyle_book_verified: false,
             search_pool: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Attach a loaded 15x15 Freestyle Black-first-win `WinningBook`.
     pub fn with_freestyle_book(mut self, book: Arc<crate::freestyle_solver::WinningBook>) -> Self {
-        if book.is_usable_from_empty_board() {
-            self.freestyle_book = Some(book);
-        } else {
-            self.freestyle_book = None;
-        }
+        self.set_freestyle_book(Some(book));
         self
     }
 
@@ -466,12 +473,43 @@ impl GameController {
             return;
         }
         self.freestyle_book = book.filter(|b| b.is_usable_from_empty_board());
+        self.freestyle_book_verified = false;
+    }
+
+    /// Hash the same bytes we parse. A manually supplied book never inherits
+    /// the verification status of a previously loaded official book.
+    pub fn load_freestyle_book(
+        &mut self,
+        path: &std::path::Path,
+        allow_unverified: bool,
+    ) -> std::io::Result<()> {
+        use crate::freestyle_solver::{sha256_hex, WinningBook, OFFICIAL_BUNDLED_BOOK_SHA256};
+        use std::io::{Error, ErrorKind};
+        if self.engine_thinking {
+            return Err(Error::new(ErrorKind::WouldBlock, "engine is thinking"));
+        }
+        let bytes = std::fs::read(path)?;
+        let verified = sha256_hex(&bytes) == OFFICIAL_BUNDLED_BOOK_SHA256;
+        if !verified && !allow_unverified {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "unverified book (SHA-256 mismatch)",
+            ));
+        }
+        let book = WinningBook::load_from_bytes(&bytes)?;
+        if !book.is_usable_from_empty_board() {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "incomplete opening coverage",
+            ));
+        }
+        self.freestyle_book = Some(Arc::new(book));
+        self.freestyle_book_verified = verified;
+        Ok(())
     }
 
     pub fn has_freestyle_book(&self) -> bool {
-        self.freestyle_book
-            .as_deref()
-            .is_some_and(crate::freestyle_solver::WinningBook::is_usable_from_empty_board)
+        self.freestyle_book.is_some()
     }
 
     pub fn needs_engine_move(&self) -> bool {
@@ -587,6 +625,9 @@ impl GameController {
                         format_time_limit_label(self.time_limit_ms)
                     )
                 }
+                SearchClockMode::SolvedBlackWin if !self.freestyle_book_verified => {
+                    language.pick(" / 自定义棋谱".to_string(), " / Custom book".to_string())
+                }
                 SearchClockMode::SolvedBlackWin => {
                     language.pick(" / AI 必胜".to_string(), " / AI Black-Win".to_string())
                 }
@@ -596,7 +637,7 @@ impl GameController {
                     format!("新局开始（双人 / {rule_name}）：黑方先行。"),
                     format!("New game (Two Players / {rule_name}). Black moves first."),
                 ),
-                GameMode::VsEngine if clock_mode == SearchClockMode::SolvedBlackWin => language.pick(
+                GameMode::VsEngine if clock_mode == SearchClockMode::SolvedBlackWin && self.freestyle_book_verified => language.pick(
                     format!("新局开始（{rule_name}{clock_label}）：AI 执黑先手必胜，你执白应战。"),
                     format!("New game ({rule_name}{clock_label}). AI plays Black first (proven win); you play White."),
                 ),
@@ -936,13 +977,13 @@ impl GameController {
         if self.generation != completion.generation {
             return false;
         }
-        let (result, trace, elapsed_ms, used_nnue, estimate, tt, fast_searcher, worker_pool) =
+        let (result, trace, elapsed_ms, source, estimate, tt, fast_searcher, worker_pool) =
             match completion.outcome {
                 EngineSearchOutcome::Completed {
                     result,
                     trace,
                     elapsed_ms,
-                    used_nnue,
+                    source,
                     estimate,
                     tt,
                     fast_searcher,
@@ -951,7 +992,7 @@ impl GameController {
                     result,
                     trace,
                     elapsed_ms,
-                    used_nnue,
+                    source,
                     estimate,
                     tt,
                     fast_searcher,
@@ -1001,7 +1042,7 @@ impl GameController {
                         self.board
                             .adjudicate_no_legal_renju_move(self.config.rule_set);
                         self.last_mark = move_to_xy(result.move_).ok();
-                        self.last_result = Some((result, used_nnue));
+                        self.last_result = Some((result, source));
                         self.last_trace = trace;
                         self.last_search_ms = Some((elapsed_ms * 1000.0).round() / 1000.0);
                         if let (Some(history), Some(sample)) = (&mut self.nnue_history, estimate) {
@@ -1035,7 +1076,7 @@ impl GameController {
     }
 
     pub fn snapshot_in(&self, language: UiLanguage) -> GameStateSnapshot {
-        let last_result = self.last_result.map(|(result, used_nnue)| {
+        let last_result = self.last_result.map(|(result, source)| {
             let (x, y) = move_to_xy(result.move_).expect("engine move stays valid");
             SearchResultSnapshot {
                 move_xy: [x, y],
@@ -1043,7 +1084,8 @@ impl GameController {
                 depth: result.depth,
                 nodes: result.nodes,
                 ms: self.last_search_ms,
-                used_nnue,
+                used_nnue: matches!(source, MoveSource::Nnue),
+                used_book: matches!(source, MoveSource::Book),
             }
         });
         let last_trace = self.last_trace.as_ref().map(|trace| SearchTraceSnapshot {
@@ -1110,6 +1152,7 @@ impl GameController {
                 use_nnue: nnue_active,
                 nnue_available,
                 freestyle_book_available: self.has_freestyle_book(),
+                freestyle_book_verified: self.freestyle_book_verified,
                 depth: limits.max_depth,
                 width: limits.root_width,
                 threads: effective.runtime.threads,
@@ -1282,7 +1325,7 @@ impl EngineSearchTask {
                         },
                         trace: None,
                         elapsed_ms,
-                        used_nnue: false,
+                        source: MoveSource::Book,
                         estimate: None,
                         tt: None,
                         fast_searcher: self.fast_searcher,
@@ -1360,7 +1403,7 @@ impl EngineSearchTask {
                     result,
                     trace: None,
                     elapsed_ms,
-                    used_nnue: true,
+                    source: MoveSource::Nnue,
                     estimate,
                     tt: None,
                     fast_searcher: Some(fast_searcher),
@@ -1409,7 +1452,7 @@ impl EngineSearchTask {
                 result,
                 trace: searcher.last_trace,
                 elapsed_ms,
-                used_nnue: false,
+                source: MoveSource::Classical,
                 estimate: None,
                 tt: Some(searcher.tt),
                 fast_searcher: None,
@@ -2401,9 +2444,12 @@ mod tests {
             SearchClockMode::SolvedBlackWin,
         ));
 
+        assert!(!controller.snapshot().params.freestyle_book_verified);
+        assert!(!controller.snapshot().status.contains("必胜"));
         // Move 1 (AI): H8
         let t1 = controller.prepare_engine_search().unwrap();
         assert!(controller.commit_engine_search(t1.run_for_ui()));
+        assert!(controller.snapshot().last_result.unwrap().used_book);
         // Move 2 (Human): H9 (7,8)
         assert!(controller.play_human(7, 8));
         // Move 3 (AI): I9 (8,8)
@@ -2417,6 +2463,7 @@ mod tests {
 
         let snap = controller.snapshot();
         assert_eq!(snap.move_count, 5);
+        assert!(!snap.last_result.unwrap().used_book);
         assert!(snap.error.is_none());
         assert!(snap.can_play);
     }

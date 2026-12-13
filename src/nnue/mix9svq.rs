@@ -3483,7 +3483,13 @@ impl Mix9svqEvaluator {
 
     pub fn sync_with_board(&mut self, board: &Board) {
         let history = board.move_history();
-        if !history.is_empty() || board.move_count() == 0 {
+        if !history.is_empty()
+            || board
+                .grid_rows()
+                .iter()
+                .flatten()
+                .all(|&cell| cell == EMPTY)
+        {
             let mut target = Vec::with_capacity(history.len());
             for played in history {
                 if let Ok((x, y)) = move_to_xy(played.move_) {
@@ -3830,6 +3836,15 @@ mod tests {
             Mix9svqEvaluator::new(ev_vnni.weight[0].clone(), ev_vnni.weight[1].clone());
         ev_sync.sync_with_board(&board);
         assert_eq!(ev_sync.evaluate_value_detailed(BLACK).0, raw_s);
+        let mut grid_only = Board::new();
+        *grid_only.grid_rows_mut() = *board.grid_rows();
+        ev_sync.sync_with_board(&Board::new());
+        let empty_eval = ev_sync.evaluate_value_detailed(BLACK).0;
+        ev_sync.sync_with_board(&grid_only);
+        assert_eq!(ev_sync.evaluate_value_detailed(BLACK).0, raw_s);
+        ev_sync.sync_with_board(&Board::new());
+        assert_eq!(ev_sync.evaluate_value_detailed(BLACK).0, empty_eval);
+        ev_sync.sync_with_board(&board);
         // Same board again (no-op fast path)
         ev_sync.sync_with_board(&board);
         assert_eq!(ev_sync.evaluate_value_detailed(BLACK).0, raw_s);

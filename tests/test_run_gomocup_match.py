@@ -12,6 +12,31 @@ import run_gomocup_match as match_runner
 
 
 class RunGomocupMatchTests(unittest.TestCase):
+    def test_native_diagnostics_keep_pv_and_missing_score(self):
+        line = "MESSAGE fast_nnue depth=2 seldepth=4 score=-8 nodes=31 time=1.3ms nps=23 pv=(7,7) (8,8) (9,9)"
+        fields = match_runner.parse_engine_message(line)
+        self.assertEqual(fields["text"], line)
+        self.assertEqual(fields["score"], -8)
+        self.assertEqual(fields["time_ms"], 1.3)
+        self.assertEqual(fields["pv"], "(7,7) (8,8) (9,9)")
+        fields = match_runner.parse_engine_message("MESSAGE fast_nnue depth=0 score=none nodes=1 pv=")
+        self.assertIsNone(fields["score"])
+        self.assertEqual(fields["pv"], "")
+
+    def test_rapfi_diagnostics_keep_iterations_and_summary(self):
+        line = "MESSAGE Depth 19-38 | Eval +M5 | Time 972ms | I9 G7 H8"
+        fields = match_runner.parse_engine_message(line)
+        self.assertEqual(fields["text"], line)
+        self.assertEqual((fields["depth"], fields["seldepth"]), (19, 38))
+        self.assertEqual(fields["pv"], "I9 G7 H8")
+        self.assertEqual(fields["score"], "+M5")
+        line = "MESSAGE Speed 422K | Depth 19-38 | Eval 211 | Node 1.2M | Time 1.12s"
+        fields = match_runner.parse_engine_message(line)
+        self.assertEqual(fields["text"], line)
+        self.assertEqual((fields["nps"], fields["nodes"]), (422000, 1200000))
+        self.assertEqual(fields["score"], 211)
+        self.assertAlmostEqual(fields["time_ms"], 1120)
+
     def test_engine_stderr_does_not_block_protocol_responses(self):
         commands = r"""
 import sys

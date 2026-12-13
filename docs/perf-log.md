@@ -2,6 +2,12 @@
 
 Results identify the tested binary, rules, clock, threads, and opening set. Experimental builds are labelled with their tested state. See [testing](testing.md) for the procedure and the [archive](archive/README.md#performance) for older measurements and reverted experiments.
 
+## 2026-12-13 — Freestyle solver and diagnostic regressions
+
+Compared the fixes with `2dd8b21` on the i7-13700F using the same Mix9svq weights, one thread, a cold 32 MiB TT and no clock. All 32 fixed-depth replays (16 per rule, d16–32) and 22 additional node-limited replays matched in move, score, completed depth, selective depth, nodes and reported PV prefix. These checks cover deterministic search behavior. They do not measure timed playing strength. The local inputs are in ignored `target/rapfi-v026.gebopFR9/results.jsonl`.
+
+The bundled Freestyle book passed independent verification after H8 A1 with 332,967 White branches. The same starting position at `--max-ply 1 --no-nnue` now reports `UNKNOWN`. In the K4 counter regression at 20,032 DFPN nodes, the solver counted 41,504 winning probes out of 179,712 VCT calls, including pass and quick probes.
+
 ## 2026-11-28 — AVX-VNNI batch-four register scheduling
 
 The twelve-accumulator tile in the Mix9svq value head now uses one register to broadcast the four inputs in sequence. Disassembly of the release build confirms that the inner loop keeps the accumulators in registers. The dot products use the same AVX-VNNI instructions and accumulate each output in the original order.

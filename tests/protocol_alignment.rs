@@ -170,6 +170,23 @@ fn protocol_reports_a_full_draw_board_without_entering_search() {
 }
 
 #[test]
+fn invalid_board_rows_discard_the_whole_request() {
+    let mut proto = proto();
+    proto.handle_line("START 15");
+    for row in ["7,7,99", "8,7,0", "8,7,3", "8,7,-1", "8,7,2,1", "8,7,x"] {
+        proto.handle_line("BOARD");
+        proto.handle_line("6,6,2");
+        assert_eq!(proto.handle_line(row), ["ERROR Board format error."]);
+        assert!(proto.handle_line("8,8,1").is_empty());
+        assert!(proto.handle_line("DONE").is_empty());
+        assert_eq!(proto.board.move_count(), 0);
+    }
+    proto.handle_line("BOARD");
+    proto.handle_line("7,7,99");
+    assert_eq!(proto.handle_line("RESTART"), ["OK"]);
+}
+
+#[test]
 fn protocol_board_mode_rejects_non_numeric_triplet() {
     let mut proto = proto();
     proto.handle_line("START 15");

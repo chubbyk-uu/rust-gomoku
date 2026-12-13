@@ -38,6 +38,12 @@ Pro mode uses iterative deepening with a 1-second default and 0.5-, 2.5-, and 5-
 
 Normal is the default difficulty when Casual mode is selected. In desktop and Android games, the engine commits a successful Casual reply after at least 400 ms at every difficulty. Searches that take longer can commit their result immediately. The reported search time measures the search itself. Pro's win-rate curve displays a model estimate during play.
 
+## Freestyle Black-win book
+
+The desktop app checks automatically discovered books in the working directory and beside the executable. It skips invalid candidates. An explicit `--freestyle-book` path or `RUST_GOMOKU_FREESTYLE_BOOK` selects only that file. The desktop override `RUST_GOMOKU_ALLOW_UNVERIFIED_BOOK=1` permits custom books with opening coverage. The interface labels them as unverified and reports when the engine falls back to normal search.
+
+The offline `freestyle_solve` tool requires a nonterminal position. With `--solve-seq` or `--solve-w2`, `--force-move` restricts the proof, exported root entry, and verification to the specified Black move. A disproof then applies only to that move. `UNKNOWN` means neither a proof nor an exhaustive disproof was obtained within the search limits. Exclude these results from win/loss labels.
+
 ## Coordinates and source map
 
 Use zero-based `(x, y) = (column, row)` in protocol, GUI, and cases. In Rust the matrix is `grid[row][col]`, and `Move` is `row * BOARD_SIZE + col`. See [`src/board.rs`](../src/board.rs) for conversions and board state.

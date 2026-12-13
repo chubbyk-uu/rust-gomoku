@@ -19,6 +19,41 @@ use rust_gomoku::nnue::{
 };
 use rust_gomoku::rules::RuleSet;
 
+fn invalid(message: impl std::fmt::Display) -> ! {
+    eprintln!("Invalid input: {message}");
+    std::process::exit(2)
+}
+
+fn parse_position(seq: &str, black_to_move: bool) -> FastBoard {
+    let mut board = rust_gomoku::Board::new();
+    for token in seq.split_whitespace() {
+        let pos =
+            parse_coord(token).unwrap_or_else(|_| invalid(format!("invalid coordinate {token}")));
+        board
+            .play(pos as u16, None)
+            .unwrap_or_else(|e| invalid(format!("{token}: {e:?}")));
+        if board.is_terminal() {
+            invalid(format!("game over at {token}"));
+        }
+    }
+    if (board.move_count() % 2 == 0) != black_to_move {
+        invalid(if black_to_move {
+            "expected Black to move"
+        } else {
+            "expected White to move"
+        });
+    }
+    FastBoard::from_legacy_board(&board, RuleSet::Freestyle, CandRange::Square3Line4)
+}
+
+fn parse_w2(token: &str) -> usize {
+    let pos = parse_coord(token).unwrap_or_else(|_| invalid(format!("invalid White move {token}")));
+    if pos == CENTER_POS {
+        invalid("White move 2 cannot occupy H8");
+    }
+    pos
+}
+
 fn print_usage() {
     eprintln!(
         "Usage: freestyle_solve [OPTIONS]\n\
@@ -44,7 +79,7 @@ fn print_usage() {
            --vct-nodes <N>           VCT node limit per leaf query (default: 25000)\n\
            --seal-nodes <N>          VCT node limit during full-board seal/verify (default: 50000)\n\
            --black-width <N>         Top-K NNUE policy candidates per Black OR node (default: 6)\n\
-           --force-move <COORD>      Force Black's first move at root (e.g. I9 for Huayue, H9 for Puyue)\n\
+           --force-move <COORD>      Restrict --solve-seq or --solve-w2 to this Black move\n\
            --max-ply <N>             Max DFPN ply depth from start (default: 24)\n\
            --max-nodes <N>           Max DFPN nodes (0 = unlimited, default: 500000)\n\
            --time-sec <N>            Wall-clock time limit in seconds (default: none)\n\
@@ -222,7 +257,10 @@ fn main() {
             }
             "--force-move" => {
                 i += 1;
-                let mv = parse_coord(&args[i]).expect("invalid --force-move coordinate");
+                let mv = args
+                    .get(i)
+                    .and_then(|s| parse_coord(s).ok())
+                    .unwrap_or_else(|| invalid("invalid --force-move coordinate"));
                 cfg.force_root_move = Some(mv);
             }
             "--max-ply" => {
@@ -249,6 +287,20 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if cfg.force_root_move.is_some()
+        && (solve_seq.is_some() == solve_w2.is_some()
+            || list_w2
+            || pass_split_seq.is_some()
+            || top_black_seq.is_some()
+            || !merge_inputs.is_empty()
+            || !add_moves.is_empty()
+            || verify_path.is_some()
+            || seal_book_path.is_some()
+            || compress_path.is_some())
+    {
+        invalid("--force-move requires --solve-seq or --solve-w2");
     }
 
     if list_w2 {
@@ -342,7 +394,7 @@ fn main() {
         let book = WinningBook::load_from_file(&book_path).expect("failed to load WinningBook");
         let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
         if let Some(w2_str) = verify_w2 {
-            let w2 = parse_coord(&w2_str).expect("invalid --w2");
+            let w2 = parse_w2(&w2_str);
             fb.play(CENTER_POS);
             fb.play(w2);
             println!(
@@ -420,12 +472,11 @@ fn main() {
             merged.insert_empty_board_center();
         }
         for (seq_str, mv_str) in add_moves {
-            let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
-            for tok in seq_str.split_whitespace() {
-                fb.play(parse_coord(tok).expect("invalid coord in --add-move"));
+            let fb = parse_position(&seq_str, true);
+            let mv = parse_coord(&mv_str).unwrap_or_else(|_| invalid("invalid move in --add-move"));
+            if !fb.is_empty(mv) {
+                invalid(format!("occupied move {mv_str}"));
             }
-            let mv = parse_coord(&mv_str).expect("invalid move in --add-move");
-            assert!(fb.is_empty(mv), "move {mv_str} not empty after {seq_str}");
             let (ckey, csym) =
                 rust_gomoku::freestyle_solver::symmetry::canonical_key_from_board(&fb);
             merged.insert_oriented(ckey, csym, mv);
@@ -451,12 +502,7 @@ fn main() {
     }
 
     if let Some(seq_str) = top_black_seq {
-        let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
-        for tok in seq_str.split_whitespace() {
-            let p = parse_coord(tok).expect("invalid coordinate in --top-black");
-            assert!(fb.is_empty(p), "duplicate move {tok} in --top-black");
-            fb.play(p);
-        }
+        let mut fb = parse_position(&seq_str, true);
         let mut eval_opt = load_evaluator(nnue_dir.as_deref(), no_nnue);
         let moves = rust_gomoku::freestyle_solver::dfpn::ranked_black_candidates(
             &mut fb,
@@ -469,19 +515,7 @@ fn main() {
     }
 
     if let Some(seq_str) = pass_split_seq {
-        let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
-        let mut coords = Vec::new();
-        for tok in seq_str.split_whitespace() {
-            let p = parse_coord(tok).expect("invalid coordinate in --pass-split");
-            assert!(fb.is_empty(p), "duplicate move {tok} in --pass-split");
-            fb.play(p);
-            coords.push(format_coord(p));
-        }
-        assert_eq!(
-            coords.len() % 2,
-            1,
-            "--pass-split must have an odd number of moves so it is White to move"
-        );
+        let mut fb = parse_position(&seq_str, false);
         let mut eval_opt = load_evaluator(nnue_dir.as_deref(), no_nnue);
         let mut solver = FreestyleDfpnSolver::new(cfg, eval_opt.as_mut());
         let (book, remaining) = solver
@@ -499,7 +533,7 @@ fn main() {
         let rem_str: Vec<String> = remaining.iter().map(|&p| format_coord(p)).collect();
         eprintln!(
             "Pass-split for [{}]: {} entries cover far moves; {} remaining White moves to solve in parallel:",
-            coords.join(" "),
+            seq_str,
             book.len(),
             rem_str.len()
         );
@@ -508,22 +542,10 @@ fn main() {
     }
 
     if let Some(seq_str) = solve_seq {
-        let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
-        let mut coords = Vec::new();
-        for tok in seq_str.split_whitespace() {
-            let p = parse_coord(tok).expect("invalid coordinate in --solve-seq");
-            assert!(fb.is_empty(p), "duplicate move {tok} in --solve-seq");
-            fb.play(p);
-            coords.push(format_coord(p));
-        }
-        assert_eq!(
-            coords.len() % 2,
-            0,
-            "--solve-seq must have an even number of moves so it is Black to move"
-        );
+        let mut fb = parse_position(&seq_str, true);
         run_solve_and_verify(
             &mut fb,
-            &coords.join(" "),
+            &seq_str,
             cfg,
             nnue_dir.as_deref(),
             no_nnue,
@@ -533,8 +555,7 @@ fn main() {
     }
 
     if let Some(w2_str) = solve_w2 {
-        let w2 = parse_coord(&w2_str).expect("invalid --solve-w2 coordinate");
-        assert_ne!(w2, CENTER_POS, "White move 2 cannot be H8");
+        let w2 = parse_w2(&w2_str);
 
         let mut fb = FastBoard::new(RuleSet::Freestyle, CandRange::Square3Line4);
         fb.play(CENTER_POS);
@@ -559,6 +580,12 @@ fn run_solve_and_verify(
     no_nnue: bool,
     out_path: Option<PathBuf>,
 ) {
+    if let Some(mv) = cfg.force_root_move {
+        if !fb.is_empty(mv) {
+            invalid(format!("occupied --force-move {}", format_coord(mv)));
+        }
+        println!("Proof restricted to Black first move {}", format_coord(mv));
+    }
     println!("Solving 15x15 Freestyle Black-win after {label}...");
     println!(
         "Config: leaf_vct=({}/{}, {}n), seal_vct=({}/{}, {}n), black_width={}, max_ply={}, max_nodes={}",
@@ -593,6 +620,10 @@ fn run_solve_and_verify(
         res.tt_entries,
         res.elapsed.as_secs_f64()
     );
+
+    if !res.proven && !res.disproven {
+        println!("UNKNOWN: no proof or exhaustive disproof within search limits");
+    }
 
     if res.proven {
         let book = solver

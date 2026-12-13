@@ -131,24 +131,58 @@ def check_command(command: str, cwd: Path, label: str) -> None:
         raise SystemExit(f"{label}: executable not found: {argv[0]}")
 
 
+def message_value(value: str) -> int | float | str:
+    try:
+        return int(value)
+    except ValueError:
+        try:
+            return float(value)
+        except ValueError:
+            return value
+
+
 def parse_engine_message(text: str) -> dict[str, Any]:
     match = MESSAGE_RE.match(text)
     if not match:
         return {"kind": "raw", "text": text}
     kind = match.group(1)
-    fields: dict[str, Any] = {"kind": kind}
+    fields: dict[str, Any] = {"kind": kind, "text": text}
     rest = match.group(2) or ""
+    if kind in ("Depth", "Speed") and "|" in rest:
+        # Rapfi rounds its scaled counters. Keep the original line as well.
+        for part in f"{kind} {rest}".split("|"):
+            part = part.strip()
+            key, _, value = part.partition(" ")
+            value = value.strip()
+            if key == "Depth" and (depth := re.fullmatch(r"(\d+)-(\d+)", value)):
+                fields["depth"], fields["seldepth"] = map(int, depth.groups())
+            elif key == "Eval":
+                fields["score"] = message_value(value)
+            elif key in ("Speed", "Node"):
+                number = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([KMGT]?)", value, re.I)
+                if number:
+                    scale = 1000 ** " KMGT".index(number[2].upper() or " ")
+                    fields["nodes" if key == "Node" else "nps"] = round(float(number[1]) * scale)
+            elif key == "Time":
+                time_value = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(ms|s)", value)
+                if time_value:
+                    fields["time_ms"] = float(time_value[1]) * (1000 if time_value[2] == "s" else 1)
+            elif kind == "Depth" and part:
+                fields["pv"] = part
+        return fields
+
+    # The native PV is a space-separated list at the end of the message.
+    if kind == "fast_nnue":
+        rest, has_pv, pv = rest.partition(" pv=")
+        if has_pv:
+            fields["pv"] = pv
     for token in rest.split():
-        if "=" not in token:
+        key, sep, value = token.partition("=")
+        if not sep or key in ("kind", "text"):
             continue
-        key, value = token.split("=", 1)
-        try:
-            fields[key] = int(value)
-        except ValueError:
-            try:
-                fields[key] = float(value)
-            except ValueError:
-                fields[key] = value
+        fields[key] = None if key == "score" and value == "none" else message_value(value)
+        if key == "time" and re.fullmatch(r"\d+(?:\.\d+)?ms", value):
+            fields["time_ms"] = float(value[:-2])
     return fields
 
 

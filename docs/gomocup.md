@@ -9,6 +9,10 @@ printf 'START 15\nINFO rule 4\nBEGIN\nEND\n' | target/release/gomocup_engine --d
 
 This uses the default classical path when no NNUE directory is configured. To start native NNUE, pass `--nnue-dir /path/to/weights`. See the [weight filenames](engine.md#nnue-weights) before selecting a rule. `--legacy-nnue` selects the classical search with NNUE evaluation. Use `--root-profile` or `INFO root_profile 1` for search diagnostics.
 
+For ordinary `BOARD` input, use `x,y,1` for the engine and `x,y,2` for its opponent. A malformed row rejects the whole position. The engine reports the error immediately and discards the remaining rows through `DONE` without playing a move.
+
+With native NNUE diagnostics enabled, `score=none` means the search returned a move without a score, for example under a one-node limit. The completed depth may exclude work from a partial final iteration. Record the node count and PV when replaying timed moves.
+
 ## Runtime controls
 
 | Command | Meaning |

@@ -13,12 +13,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use rust_gomoku::{
-    default_interactive_threads,
-    freestyle_solver::{resolve_default_freestyle_book_path, WinningBook},
-    load_default_config,
-    nnue::resolve_default_nnue_dir,
-    EngineSearchCompletion, GameController, GameMode, RuleSet, SearchClockMode, SearchDifficulty,
-    Side, UiLanguage, BLACK, MAX_SEARCH_THREADS, WHITE,
+    default_interactive_threads, freestyle_solver::freestyle_book_candidates, load_default_config,
+    nnue::resolve_default_nnue_dir, EngineSearchCompletion, GameController, GameMode, RuleSet,
+    SearchClockMode, SearchDifficulty, Side, UiLanguage, BLACK, MAX_SEARCH_THREADS, WHITE,
 };
 
 const DEFAULT_ADDR: &str = "127.0.0.1:18080";
@@ -67,46 +64,24 @@ fn main() {
         config.root_search.timed_max_wide = width;
     }
     let mut controller = GameController::new_with_clock(config, initial_clock).with_nnue_history();
-    if let Some(book_path) = resolve_default_freestyle_book_path(args.freestyle_book.as_deref()) {
-        let allow_unverified = std::env::var("RUST_GOMOKU_ALLOW_UNVERIFIED_BOOK")
-            .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let is_verified = rust_gomoku::freestyle_solver::is_official_verified_book_file(&book_path)
-            .unwrap_or(false);
-        if !is_verified && !allow_unverified {
-            eprintln!(
-                "warning: ignoring unverified Freestyle Black-win book {} (SHA-256 does not match the official proven book; set RUST_GOMOKU_ALLOW_UNVERIFIED_BOOK=1 to override)",
-                book_path.display()
-            );
-        } else {
-            match WinningBook::load_from_file(&book_path) {
-                Ok(book) if book.is_usable_from_empty_board() => {
-                    eprintln!(
-                        "gomoku gui Freestyle Black-win book: {} ({} entries{})",
-                        book_path.display(),
-                        book.len(),
-                        if is_verified {
-                            ", verified"
-                        } else {
-                            ", UNVERIFIED custom"
-                        }
-                    );
-                    controller = controller.with_freestyle_book(Arc::new(book));
-                }
-                Ok(book) => {
-                    eprintln!(
-                        "warning: ignoring unusable Freestyle Black-win book {} ({} entries, incomplete opening coverage)",
-                        book_path.display(),
-                        book.len()
-                    );
-                }
-                Err(err) => {
-                    eprintln!(
-                        "warning: failed to load Freestyle Black-win book {}: {err}",
-                        book_path.display()
-                    );
-                }
+    let allow_unverified = std::env::var("RUST_GOMOKU_ALLOW_UNVERIFIED_BOOK")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    for path in freestyle_book_candidates(args.freestyle_book.as_deref()) {
+        match controller.load_freestyle_book(&path, allow_unverified) {
+            Ok(()) => {
+                let trust = if controller.snapshot().params.freestyle_book_verified {
+                    "verified"
+                } else {
+                    "UNVERIFIED custom"
+                };
+                eprintln!(
+                    "gomoku gui Freestyle Black-win book: {} ({trust})",
+                    path.display()
+                );
+                break;
             }
+            Err(err) => eprintln!("warning: ignoring Freestyle book {}: {err}", path.display()),
         }
     }
     let state = Arc::new(Mutex::new(controller));
@@ -1108,7 +1083,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
             <button class="primary" onclick="newGame('black')" data-en="Play Black">执黑</button>
             <button class="primary" onclick="newGame('white')" data-en="Play White">执白</button>
           </div>
-          <button id="start-black-win" class="primary" onclick="newGame('white')" hidden data-en="Challenge AI Black-Win (Player White)">挑战 AI 必胜（玩家执白）</button>
+          <button id="start-black-win" class="primary" onclick="newGame('white')" hidden></button>
           <button id="start-two-player" class="primary" onclick="startTwoPlayer()" hidden data-en="Start two-player game">开始双人对局</button>
         </div>
         <div class="actions">
@@ -1136,10 +1111,10 @@ const INDEX_HTML: &str = r#"<!doctype html>
             <div class="rule-switch">
               <button id="clock-untimed" class="secondary" onclick="selectClock('untimed')" data-en="Casual">休闲</button>
               <button id="clock-timed" class="secondary" onclick="selectClock('timed')" data-en="Pro">专业</button>
-              <button id="clock-black-win" class="secondary" onclick="selectClock('black_win')" hidden data-en="AI Wins">AI 必胜</button>
+              <button id="clock-black-win" class="secondary" onclick="selectClock('black_win')" hidden></button>
             </div>
           </div>
-          <div id="blackwin-hint" class="hint" hidden data-en="AI plays Black first (mathematically proven Freestyle win); you play White.">无禁手下 AI 执黑先手必胜（数学证明 100% 必胜），你执白应战。</div>
+          <div id="blackwin-hint" class="hint" hidden></div>
           <label class="setting-row" id="row-difficulty" for="difficulty-select" hidden>
             <span class="setting-label" data-en="Casual difficulty">休闲难度</span>
             <select id="difficulty-select" onchange="setDifficulty(this.value)">
@@ -1408,7 +1383,9 @@ const INDEX_HTML: &str = r#"<!doctype html>
       const clockDiff = selectedMode !== 'two_player' && p.mode !== 'two_player' && selectedClock !== p.clock_mode;
       if (state.move_count === 0) {
         if (selectedMode !== 'two_player' && selectedClock === 'black_win') {
-          notice.textContent = tr('AI 必胜模式：无禁手下 AI 执黑先手必胜（玩家执白），点击上方「挑战 AI 必胜（玩家执白）」开始。', 'AI Black-Win: Freestyle where AI plays Black first (proven win). Click "Challenge AI Black-Win (Player White)" to start.');
+          notice.textContent = !p.freestyle_book_verified
+            ? tr('自定义棋谱未经验证。AI 执黑，你执白。', 'Unverified custom book. AI plays Black and you play White.')
+            : tr('AI 必胜模式：无禁手下 AI 执黑先手必胜（玩家执白），点击上方「挑战 AI 必胜（玩家执白）」开始。', 'AI Black-Win: Freestyle where AI plays Black first (proven win). Click "Challenge AI Black-Win (Player White)" to start.');
           notice.hidden = false;
         } else {
           notice.hidden = true;
@@ -1425,7 +1402,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
       ];
       if (p.mode !== 'two_player') {
         curParts.push(
-          p.clock_mode === 'black_win' ? tr('AI 必胜', 'AI Black-Win')
+          p.clock_mode === 'black_win' ? (p.freestyle_book_verified ? tr('AI 必胜', 'AI Black-Win') : tr('自定义棋谱', 'Custom book'))
             : p.clock_mode === 'timed' ? tr('专业', 'Pro')
             : tr('休闲', 'Casual')
         );
@@ -1743,14 +1720,17 @@ const INDEX_HTML: &str = r#"<!doctype html>
       const isBlackWin = p.clock_mode === 'black_win';
       const usingFastNnue = !isBlackWin && (r ? !!r.used_nnue : (p.clock_mode === 'timed' && p.use_nnue && p.nnue_available));
       let evaluator = tr('经典评估', 'Classical evaluation');
-      if (isBlackWin) evaluator = tr('无禁手必胜库 + VCF/VCT（AI 执黑先手必胜）', 'Freestyle Winning Book + VCF/VCT (AI plays Black first, proven win)');
+      const fallback = isBlackWin && r && !r.used_book;
+      if (fallback) evaluator = r.used_nnue ? 'NNUE (Mix9svq · FastEngine)' : tr('经典评估', 'Classical evaluation');
+      else if (isBlackWin && !p.freestyle_book_verified) evaluator = tr('自定义棋谱（未经验证）', 'Custom book (unverified)');
+      else if (isBlackWin) evaluator = tr('无禁手必胜库 + VCF/VCT（AI 执黑先手必胜）', 'Freestyle Winning Book + VCF/VCT (AI plays Black first, proven win)');
       else if (r?.used_nnue) evaluator = 'NNUE (Mix9svq · FastEngine)';
       else if (p.clock_mode === 'timed') {
         if (!p.nnue_available) evaluator += tr('（未找到 NNUE 权重）', ' (NNUE weights missing)');
         else evaluator = r ? tr('经典评估（NNUE 加载失败）', 'Classical evaluation (NNUE load failed)') : 'NNUE (Mix9svq · FastEngine)';
       }
-      const config = isBlackWin
-        ? tr('必胜查表 + 实时 VCF/VCT', 'Winning Book + Real-time VCF/VCT')
+      const config = fallback ? tr('未命中棋谱，本手使用常规搜索', 'Book miss, regular search for this move')
+        : isBlackWin ? tr('棋谱查表 + 实时 VCF/VCT', 'Book lookup + real-time VCF/VCT')
         : p.clock_mode === 'timed' ? `${p.time_limit_ms} ms` : tr(`深度 ${p.depth}`, `Depth ${p.depth}`);
       const searchRows = [
         [tr('评估器', 'Evaluator'), evaluator],
@@ -1764,7 +1744,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
         searchRows.push([tr('战术配置', 'Tactical settings'), [p.compute_vcf ? `VCF ${p.root_vcf_depth}` : tr('VCF 关闭', 'VCF off'),
           p.compute_vct ? `VCT ${p.root_vct_depth}` : tr('VCT 关闭', 'VCT off')].join(' · ')]);
       }
-      if (r) {
+      if (r && !r.used_book) {
         searchRows.push([tr('搜索结果', 'Search result'), tr(`深度 ${r.depth} · ${r.nodes.toLocaleString(uiTag)} 节点 · 引擎侧分数 ${r.score}`, `Depth ${r.depth} · ${r.nodes.toLocaleString(uiTag)} nodes · Engine score ${r.score}`)]);
       }
       if (t?.used_vcf) searchRows.push(['VCF', t.vcf_found ? tr('找到胜着', 'Win found') : tr('未找到胜着', 'No win found')]);
@@ -1805,6 +1785,14 @@ const INDEX_HTML: &str = r#"<!doctype html>
       if (!untimedButton || !timedButton) return;
       const hasBook = !!state?.params?.freestyle_book_available;
       if (blackWinButton) {
+        const verified = state?.params?.freestyle_book_verified;
+        blackWinButton.textContent = verified ? tr('AI 必胜', 'AI Wins') : tr('自定义谱', 'Custom');
+        document.getElementById('start-black-win').textContent = verified
+          ? tr('挑战 AI 必胜（玩家执白）', 'Challenge AI Black-Win (Player White)')
+          : tr('挑战自定义棋谱（玩家执白）', 'Play custom book (Player White)');
+        document.getElementById('blackwin-hint').textContent = verified
+          ? tr('无禁手下 AI 执黑先手必胜，你执白应战。', 'AI plays Black first with a proven Freestyle win. You play White.')
+          : tr('自定义棋谱未经验证，未命中时使用常规搜索。', 'Unverified custom book. The engine searches normally outside the book.');
         blackWinButton.hidden = !hasBook;
         blackWinButton.className = 'secondary' + (selectedClock === 'black_win' ? ' active' : '');
         blackWinButton.disabled = !!(state && state.engine_thinking) || !hasBook;
