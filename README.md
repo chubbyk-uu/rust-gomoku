@@ -13,7 +13,7 @@
 
 <br>
 
-<img src="docs/screenshots/desktop-gui.png" alt="rust_gomoku 桌面端连珠专业模式界面，显示 NNUE 胜率估计曲线与搜索耗时" width="880">
+<img src="docs/screenshots/desktop-gui.png" alt="rust_gomoku 桌面端连珠专业模式界面，显示 NNUE 胜率估计曲线与搜索耗时" width="640">
 
 </div>
 
@@ -35,25 +35,38 @@
 
 ## 界面预览
 
-### 桌面端
+### 桌面端 · 自由五子棋 AI 必胜模式
 
-| 连珠 · 专业模式 | 自由五子棋 · AI 必胜模式 |
-|---|---|
-| ![桌面端连珠专业模式](docs/screenshots/desktop-gui.png) | ![桌面端自由五子棋 AI 必胜模式](docs/screenshots/desktop-blackwin.png) |
+<p align="center">
+  <img src="docs/screenshots/desktop-blackwin.png" alt="桌面端自由五子棋 AI 必胜模式" width="640">
+</p>
 
 ### Android 端
 
-<sub>以下为发布包中 Android 界面的浏览器预览（连接开发机 Rust JNI 桥接运行）。</sub>
-
 <p align="center">
-  <img src="docs/screenshots/android-portrait.png" alt="Android 竖屏连珠棋盘与胜率曲线" width="270">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/android-difficulty.png" alt="Android 新局设置：休闲、专业与 AI 必胜" width="270">
+  <sub>以下为发布包中 Android 界面的浏览器预览（连接开发机 Rust JNI 桥接运行）。</sub>
 </p>
 
-<p align="center">
-  <a href="docs/screenshots/android-landscape.png">查看 Android 横屏布局截图</a>
-</p>
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/android-portrait.png" alt="Android 竖屏连珠棋盘与胜率曲线" height="440">
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/android-difficulty.png" alt="Android 新局设置：休闲、专业与 AI 必胜" height="440">
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>竖屏对局与 NNUE 胜率曲线</sub></td>
+    <td align="center"><sub>新局设置：休闲 / 专业 / AI 必胜</sub></td>
+  </tr>
+</table>
+
+<details align="center">
+  <summary>展开查看 Android 横屏布局截图</summary>
+  <br>
+  <img src="docs/screenshots/android-landscape.png" alt="Android 横屏布局" width="640">
+</details>
 
 ## 快速开始
 

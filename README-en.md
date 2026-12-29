@@ -13,7 +13,7 @@
 
 <br>
 
-<img src="docs/screenshots/desktop-gui-en.png" alt="rust_gomoku desktop GUI in Renju Pro mode showing the NNUE win-rate chart and move time" width="880">
+<img src="docs/screenshots/desktop-gui-en.png" alt="rust_gomoku desktop GUI in Renju Pro mode showing the NNUE win-rate chart and move time" width="640">
 
 </div>
 
@@ -35,25 +35,38 @@
 
 ## Screenshots
 
-### Desktop
+### Desktop · Freestyle AI Black-Win mode
 
-| Renju · Pro mode | Freestyle · AI Black-Win mode |
-|---|---|
-| ![English desktop Renju Pro mode](docs/screenshots/desktop-gui-en.png) | ![English desktop Freestyle AI Black-Win mode](docs/screenshots/desktop-blackwin-en.png) |
+<p align="center">
+  <img src="docs/screenshots/desktop-blackwin-en.png" alt="English desktop Freestyle AI Black-Win mode" width="640">
+</p>
 
 ### Android
 
-<sub>Browser captures of the packaged Android UI connected to the Rust JNI bridge on a development machine.</sub>
-
 <p align="center">
-  <img src="docs/screenshots/android-portrait-en.png" alt="English Android portrait preview with Renju board and win-rate chart" width="270">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/android-difficulty-en.png" alt="English Android new-game settings with Casual, Pro, and AI Black-Win" width="270">
+  <sub>Browser captures of the packaged Android UI connected to the Rust JNI bridge on a development machine.</sub>
 </p>
 
-<p align="center">
-  <a href="docs/screenshots/android-landscape-en.png">View the English Android landscape layout</a>
-</p>
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/android-portrait-en.png" alt="English Android portrait preview with Renju board and win-rate chart" height="440">
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/android-difficulty-en.png" alt="English Android new-game settings with Casual, Pro, and AI Black-Win" height="440">
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Portrait game & NNUE win-rate chart</sub></td>
+    <td align="center"><sub>New-game settings: Casual / Pro / AI Black-Win</sub></td>
+  </tr>
+</table>
+
+<details align="center">
+  <summary>View Android landscape layout screenshot</summary>
+  <br>
+  <img src="docs/screenshots/android-landscape-en.png" alt="English Android landscape layout" width="640">
+</details>
 
 ## Quick Start
 
