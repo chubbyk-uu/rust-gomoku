@@ -2,7 +2,7 @@
 
 | Find | Guide |
 |---|---|
-| Build, play, and download / 构建、对弈与下载 | [README](../README.md) · [中文版](../README-cn.md) |
+| Build, play, and download / 构建、对弈与下载 | [README（中文）](../README.md) · [English](../README-en.md) |
 | Search paths, defaults, and model files / 搜索路径、默认值与权重 | [Engine guide](engine.md) |
 | Engine protocol and options / 协议与参数 | [Gomocup](gomocup.md) |
 | Rule semantics and forbidden-move checks / 连珠规则和禁手验证 | [Renju](renju-forbidden-design.md) |

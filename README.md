@@ -1,55 +1,75 @@
+<div align="center">
+
 # rust_gomoku
 
-`rust_gomoku` is a 15×15 Gomoku engine written in Rust, built for strong play under practical time controls. It supports **Freestyle** and **Renju** and powers a desktop browser interface, an Android app, and a Gomocup engine.
+**用 Rust 编写的高棋力 15×15 五子棋引擎 · 支持自由五子棋与连珠 · 跨桌面 / Android / Gomocup**
 
-[简体中文](README-cn.md) · [Latest release](https://github.com/chubbyk-uu/rust-gomoku/releases/latest) · [Documentation](docs/README.md)
+[![Release](https://img.shields.io/github/v/release/chubbyk-uu/rust-gomoku)](https://github.com/chubbyk-uu/rust-gomoku/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-edition%202021-orange.svg)](Cargo.toml)
+[![Rules](https://img.shields.io/badge/rules-Freestyle%20%26%20Renju-4c8b5c.svg)](docs/engine.md)
 
-## Download and play
+[English](README-en.md) · [下载最新版](https://github.com/chubbyk-uu/rust-gomoku/releases/latest) · [快速开始](#快速开始) · [棋力评测](#棋力评测) · [文档目录](docs/README.md)
 
-| Platform | How to start |
+<br>
+
+<img src="docs/screenshots/desktop-gui.png" alt="rust_gomoku 桌面端连珠专业模式界面，显示 NNUE 胜率估计曲线与搜索耗时" width="880">
+
+</div>
+
+## 核心亮点
+
+- **双规则完整支持**：完整实现**自由五子棋（Freestyle）**与**连珠（Renju）**规则，连珠模式下自动标出并拦截黑方禁手。
+- **原生 NNUE 强力搜索**：集成增量棋型与 `Mix9svq` NNUE 评估、QVCF 战术搜索与 Lazy SMP 多线程；x86-64 支持 AVX2 / AVX-VNNI，ARM64 支持 NEON 与点积加速。
+- **无禁手 AI 黑先必胜模式**：内置经过独立校验的 `8.7 MB` 紧凑必胜库（`data/freestyle_black_win.book`），配合实时 VCF/VCT 毫秒级应手。
+- **开箱即用的跨平台体验**：同一套 Rust 引擎驱动桌面浏览器 GUI、Android ARM64 应用与标准 Gomocup 命令行引擎，支持人机与本地双人对弈。
+- **内置可复现评测工具链**：提供对局脚本、平衡开局集、规则用例和固定局面回归，便于客观标定棋力与排查问题。
+
+## 模式一览
+
+| 模式 | 说明 | 权重依赖 |
+|---|---|---|
+| **专业（Pro）** | 原生 `Mix9svq` NNUE + 迭代加深，默认**单手 1 秒**（可选 0.5 / 2.5 / 5 秒），支持多线程开关与局势胜率曲线。 | 需要 NNUE 权重 |
+| **休闲（Casual）** | 经典固定深度搜索，提供入门、普通、高级、大师四档。 | 无需权重 |
+| **AI 必胜（AI Black-Win）** | 锁定**自由五子棋、AI 执黑先手、玩家执白**，基于随附必胜库 + 实时 VCF/VCT 应手。 | 需要必胜库 |
+
+## 界面预览
+
+### 桌面端
+
+| 连珠 · 专业模式 | 自由五子棋 · AI 必胜模式 |
 |---|---|
-| Windows x64 | Extract the release ZIP and run `gomoku_gui.exe`. It opens the game in your browser. Keep the bundled `nnue/` directory and `freestyle_black_win.book` next to the executable for Pro and AI Black-Win modes. |
-| Android ARM64 | Install the signed APK from the release page. It includes the NNUE weights for both rules and the Freestyle Black-win book. An AAB is provided for distribution. |
-| Linux or Gomocup | Build from source and run the desktop interface or the `gomocup_engine` command below. The compact Freestyle Black-win book is tracked at `data/freestyle_black_win.book`. |
+| ![桌面端连珠专业模式](docs/screenshots/desktop-gui.png) | ![桌面端自由五子棋 AI 必胜模式](docs/screenshots/desktop-blackwin.png) |
 
-The desktop and Android interfaces support engine play and local two-player games. In Renju, the board marks forbidden moves for Black and rejects them as input.
+### Android 端
 
-The interface follows the system language by default, using Simplified Chinese for Chinese locales and English for other locales. Choose **Language** in the desktop settings or under **More** on Android to override it.
+<sub>以下为发布包中 Android 界面的浏览器预览（连接开发机 Rust JNI 桥接运行）。</sub>
 
-Background music is on by default. The **Music** and **Move sounds** controls are independent and remember your choices. On desktop, audio may start with your first click or key press, and the bundled Ogg Vorbis track plays in browsers with Ogg support (such as Chrome, Edge, and Firefox).
-
-| Mode | What it uses |
-|---|---|
-| **Pro** | Native `Mix9svq` NNUE and a per-move budget of **1 second** by default. Also supports 0.5, 2.5, and 5 seconds, a multithreaded search toggle, and a win-rate estimate chart. |
-| **Casual** | Classical fixed-depth search at Beginner, Normal, Advanced, or Master. It runs without NNUE weights. |
-| **AI Black-Win** | Mathematically proven **15×15 Freestyle AI-plays-Black-first guaranteed win** mode (locks Freestyle, AI plays Black, you play White). Uses the bundled compact `8.68 MB` `WinningBook` + real-time VCF/VCT (~1 ms/move), independently verified across 203.5M White branches from an empty board (12–0 vs Rapfi Mix9svq playing White). |
-
-## Screenshots
-
-**Desktop · Renju in Pro mode.** The right panel shows the NNUE win-rate estimate and the last move's search time.
-
-![English desktop game against the engine with a Renju board, move time, and NNUE win-rate chart](docs/screenshots/desktop-gui-en.png)
-
-**Desktop · Freestyle AI Black-Win mode (AI plays Black first, proven win).** Locks Freestyle with AI moving first (`H8`), replying in ~1 ms from the verified winning book + VCF/VCT.
-
-![English desktop Freestyle AI Black-Win mode with AI playing Black first](docs/screenshots/desktop-blackwin-en.png)
-
-**Android · Game and new-game settings.** These are browser captures of the Android interface connected to the Rust JNI bridge on the development machine, including the new **AI Black-Win** mode option.
-
-<p>
-  <img src="docs/screenshots/android-portrait-en.png" alt="English Android portrait preview with the Renju board and win-rate chart" width="280">
-  <img src="docs/screenshots/android-difficulty-en.png" alt="English Android new-game settings with Casual, Pro, and AI Wins modes" width="280">
+<p align="center">
+  <img src="docs/screenshots/android-portrait.png" alt="Android 竖屏连珠棋盘与胜率曲线" width="270">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/android-difficulty.png" alt="Android 新局设置：休闲、专业与 AI 必胜" width="270">
 </p>
 
-[View the English Android landscape layout](docs/screenshots/android-landscape-en.png).
+<p align="center">
+  <a href="docs/screenshots/android-landscape.png">查看 Android 横屏布局截图</a>
+</p>
 
-## Engine
+## 快速开始
 
-The native NNUE engine combines incremental board patterns and evaluation, tactical QVCF, and Lazy SMP. Inference uses AVX2 or AVX-VNNI on supported x86-64 CPUs, and NEON with dot-product acceleration where available on ARM64.
+### 1. 直接下载游玩
 
-Freestyle uses one set of Mix9svq weights for both colors. Renju loads separate Black and White networks. The project uses compatible Rapfi weights. See the [engine guide](docs/engine.md#nnue-weights) for filenames, search paths, and classical presets.
+| 平台 | 启动方式 |
+|---|---|
+| **Windows x64** | 从 [Releases](https://github.com/chubbyk-uu/rust-gomoku/releases/latest) 解压发布包，运行 `gomoku_gui.exe`，浏览器会自动打开棋盘。请保留同目录下的 `nnue/` 与 `freestyle_black_win.book`。 |
+| **Android ARM64** | 从 [Releases](https://github.com/chubbyk-uu/rust-gomoku/releases/latest) 安装签名 APK，已内置双规则 NNUE 权重与无禁手必胜库（同时提供用于分发的 AAB）。 |
+| **Linux / Gomocup** | 按下方步骤从源码构建并运行桌面界面或 `gomocup_engine`。 |
 
-## Build from source
+> **使用小贴士**：界面默认跟随系统语言（中文环境为简体中文，其余为英文），可在桌面设置或 Android「更多」中切换。背景音乐默认开启，与落子音效独立开关并自动记住偏好；桌面浏览器首次播放可能需先点击或按键，内置 Ogg Vorbis 音轨需浏览器支持 Ogg（如 Chrome、Edge、Firefox）。
+
+### 2. 从源码构建
+
+环境要求：Rust（Edition 2021）。
 
 ```bash
 cargo build --release --locked
@@ -57,34 +77,75 @@ cargo test --locked
 cargo run --release --bin gomoku_gui
 ```
 
-The desktop interface opens at `http://127.0.0.1:18080`. To specify a weight directory, run `cargo run --release --bin gomoku_gui -- --nnue-dir /path/to/weights`.
+启动后访问 `http://127.0.0.1:18080`。如需指定权重或必胜库路径：
 
-### Use the Gomocup engine
+```bash
+cargo run --release --bin gomoku_gui -- \
+  --nnue-dir /path/to/weights \
+  --freestyle-book data/freestyle_black_win.book
+```
+
+### 3. 启动 Gomocup 引擎
 
 ```bash
 printf 'START 15\nINFO rule 4\nINFO timeout_turn 1000\nBEGIN\nEND\n' | \
   target/release/gomocup_engine --nnue-dir /path/to/weights --threads 4
 ```
 
-`INFO rule 4` selects Renju. Use `INFO rule 0` for Freestyle (pass `--freestyle-book data/freestyle_black_win.book` to enable the proven Freestyle Black-first-win book). Gomocup uses classical search when no weight directory is configured. The [protocol guide](docs/gomocup.md) covers clocks, memory, fixed-depth runs, and diagnostics. Build and signing instructions for Android are in the [Android guide](docs/android-app-design.md).
+- `INFO rule 4`：连珠（Renju）；`INFO rule 0`：自由五子棋（Freestyle）。
+- 自由五子棋下可追加 `--freestyle-book data/freestyle_black_win.book` 启用黑先必胜库。
+- 未配置 `--nnue-dir` 时自动回退到经典搜索。
+- 局时、内存、固定深度与诊断参数详见 [Gomocup 协议指南](docs/gomocup.md)；Android 构建与签名详见 [Android 指南](docs/android-app-design.md)。
 
-## Playing strength
+## 棋力评测
 
-The engine build tested for `v0.1.21` scored **50.92%** over 600 games against Rapfi at one second per move. Both engines used the same weights and thread counts, and each opening was played in both colors. Scores count draws as half a point.
+所有对战均与归档 Rapfi 使用**相同 Mix9svq 权重、相同线程数、同开局换色、单手 1 秒**，和棋计 0.5 分，关闭双方数据库与必胜库。
 
-| Matchup | Games | W–L–D | Score |
+### 历史基准（`v0.1.21` · 600 局）
+
+| 对战组 | 局数 | 胜–负–和 | 得分率 |
 |---|---:|---:|---:|
 | Freestyle 1T | 100 | 39–40–21 | 49.50% |
 | Freestyle 4T | 100 | 43–34–23 | 54.50% |
 | Renju 1T | 200 | 85–84–31 | 50.25% |
 | Renju 4T | 200 | 82–80–38 | 50.50% |
+| **合计** | **600** | **249–238–113** | **50.92%** |
 
-The combined 95% interval was **49.25%–52.58%**. A second run of the same Renju 1T matchup scored **53.00%**, for **51.63%** over the two runs. See the [match log](docs/perf-log.md) for the settings, timings, and paired comparisons.
+总得分率 95% 区间为 **49.25%–52.58%**；同配置复跑 Renju 1T 得分 **53.00%**（两轮合计 **51.63%**）。
 
-## Development
+### 平衡开局盲测 v2（`fd0edae` · 1T · 200 局）
 
-Start with the [testing guide](docs/testing.md) for match commands, rule fixtures, and fixed-position regressions. The [documentation index](docs/README.md) links to the engine, Renju rules, and [current roadmap](docs/optimization-roadmap.md).
+2026-12-18 使用新筛选的留出平衡开局集（每规则 50 对换色、32 MiB TT、单手 1 秒）：
 
-## License
+| 规则 | 胜–负–和 | 得分率与 95% 区间 |
+|---|---:|---:|
+| Freestyle 1T | 26–16–58 | **55.00%** `[48.87%, 61.13%]` |
+| Renju 1T | 32–23–45 | **54.50%** `[48.12%, 60.88%]` |
+| **合计** | **58–39–103** | **54.75%** `[50.63%, 58.87%]` |
 
-[GPL-3.0-or-later](LICENSE). Network weights are separate assets with their own licensing. Third-party notices—including attribution for the bundled background track *"Warm Memories"* by Serjo De Lua (Keys of Moon Music)—are listed in [THIRD-PARTY.txt](android/app/src/main/legal/THIRD-PARTY.txt).
+完整测试环境、单手耗时分布（平均 / 中位 / P95 / 最大）与配对分析见[性能与棋力日志](docs/perf-log.md)。
+
+## 项目结构与文档
+
+| 路径 | 说明 |
+|---|---|
+| `src/` | Rust 核心引擎（棋盘、规则、经典搜索、`fast_engine` NNUE、必胜求解器、Gomocup 与桌面 GUI） |
+| `android/` | Android ARM64 应用（Kotlin + WebView + `rust_bridge` JNI） |
+| `data/` | 随仓库提供的紧凑无禁手黑先必胜库 `freestyle_black_win.book` |
+| `scripts/` / `tests/` | 对局脚本、开局构建、规则与搜索回归测试 |
+| [`docs/`](docs/README.md) | 完整文档目录（[引擎指南](docs/engine.md)、[Gomocup](docs/gomocup.md)、[连珠禁手](docs/renju-forbidden-design.md)、[Android](docs/android-app-design.md)、[评测指南](docs/testing.md)、[路线图](docs/optimization-roadmap.md)） |
+
+## 引擎与权重说明
+
+- **自由五子棋**：黑白共用一套 `Mix9svq` 权重；**连珠**：黑白分别加载独立权重。
+- 项目兼容 Rapfi 权重格式，具体文件名、查找顺序与经典预设详见[引擎指南](docs/engine.md#nnue-weights)。
+
+## 致谢
+
+- [Rapfi](https://github.com/dhbloo/rapfi) 与 [rapfi-networks](https://github.com/dhbloo/rapfi-networks)：NNUE 架构、权重（CC0-1.0）及搜索参考实现。
+- [SlowRenju](https://github.com/wind23/SlowRenju) 与 [pygomoku](https://github.com/chubbyk-uu/pygomoku)：经典搜索引擎与连珠评估参考。
+- *"Warm Memories"* — Serjo De Lua (Keys of Moon Music)：内置背景音乐。
+
+## 许可证
+
+本项目当前按 [GPL-3.0-or-later](LICENSE) 发布。网络权重属于独立资源，许可见对应上游来源；完整第三方署名与许可声明见 [THIRD-PARTY.txt](android/app/src/main/legal/THIRD-PARTY.txt)。
